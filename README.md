@@ -25,13 +25,20 @@ Scoped strictly to `www.youtube.com` and `www.youtube-nocookie.com` with no back
    https://raw.githubusercontent.com/Dabrogost/TubeFrame/main/ubo/tubeframe-scriptlet.js
    ```
 
-2. Open **Filter lists** → **Import...** and add:
+2. Open **My filters**, paste the rules below, and click **Apply changes**:
 
    ```text
-   https://raw.githubusercontent.com/Dabrogost/TubeFrame/main/ubo/tubeframe.txt
+   ||youtube.com/s/player/*/player_embed_es6*.vflset/*/base.js$script,redirect=noopjs
+   ||youtube-nocookie.com/s/player/*/player_embed_es6*.vflset/*/base.js$script,redirect=noopjs
+   ||youtube.com/s/_/ytembeds/_/js/*/exm=$script
+   ||youtube-nocookie.com/s/_/ytembeds/_/js/*/exm=$script
+   ||youtube.com/s/_/ytembeds/_/ss/$stylesheet
+   ||youtube-nocookie.com/s/_/ytembeds/_/ss/$stylesheet
+   youtube.com,youtube-nocookie.com###player-controls.ytPlayerControlsContainerHost
+   youtube.com,youtube-nocookie.com##+js(tubeframe.js)
    ```
 
-   *(Alternatively, paste [ubo/tubeframe.txt](ubo/tubeframe.txt) into **My filters** and click **Apply changes**.)*
+   *(Or import `https://raw.githubusercontent.com/Dabrogost/TubeFrame/main/ubo/tubeframe.txt` under **Filter lists** with **Allow custom filters requiring trust** enabled.)*
 
 > **Note:** Custom `userResourcesLocation` scriptlets require **uBlock Origin (MV2)** (not uBO Lite). Because uBO cannot inject a custom `Referer` header on top-frame `/embed/*` navigations, **Error 153** recovers on Play instead of pre-loading the video title.
 
