@@ -1,6 +1,7 @@
 ! Title: TubeFrame
 ! Description: Restores classic YouTube embed player UI, top-frame playback, and embed-restricted video recovery.
 ! Homepage: https://github.com/Dabrogost/TubeFrame
+! Copyright: (C) 2026 Dabrogost
 ! License: GPL-3.0-or-later
 
 ! Redirect embed-only base.js to noopjs so m=root,base natively loads our rewritten player_es6.vflset URL

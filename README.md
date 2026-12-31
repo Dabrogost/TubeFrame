@@ -55,4 +55,4 @@ npm test
 
 ## License
 
-GPL-3.0-or-later
+Copyright (C) 2026 Dabrogost. Licensed under [GPL-3.0-or-later](LICENSE).
