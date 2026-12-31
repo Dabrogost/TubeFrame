@@ -193,6 +193,8 @@ tubeframe.js text/javascript
   }
   function isPlayerAlreadyBooted() {
     try {
+      // Embed bootstrap scripts are parser-blocking: once parsing ends,
+      // writeEmbed() has already run and the bundle can't be swapped.
       if (typeof document.readyState === 'string' && document.readyState !== 'loading') {
         return true;
       }
