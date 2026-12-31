@@ -50,7 +50,7 @@ Install directly from the raw URL:
 https://raw.githubusercontent.com/Dabrogost/TubeFrame/main/userscript/tubeframe.user.js
 ```
 
-Self-contained (`@grant none`), zero external rules required.
+Self-contained (`@grant none`), zero external rules required. On Chrome 138+ / Edge, make sure **Allow User Scripts** is enabled on your userscript manager's extension details page.
 
 ## Ad-Blocker Notes
 
