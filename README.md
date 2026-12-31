@@ -31,9 +31,13 @@ TubeFrame/
 │   ├── icons/                   # Generated PNG icons (16, 48, 128)
 │   ├── rules/embed-rules.json   # Static DNR ruleset (bundle swap, exm= & CSS block, Referer)
 │   └── src/embed-hook.js        # MAIN-world document_start ytcfg & gzip-aware fetch hook
+├── ubo/
+│   ├── tubeframe.txt            # uBlock Origin (MV2) filter list (noopjs, exm=, CSS, +js)
+│   └── tubeframe-scriptlet.js   # uBO custom scriptlet (tubeframe.js / alias tf-embed.js)
 └── tests/
     ├── dnr-rules.test.js        # Manifest & DNR rule regex tests against real capture URLs
-    └── embed-hook.test.js       # Mock-DOM/fetch unit tests for ytcfg, videoseries, & retries
+    ├── embed-hook.test.js       # Mock-DOM/fetch unit tests for ytcfg, videoseries, & retries
+    └── ubo.test.js              # uBO filter matching, /watch no-op guard, & scriptlet tests
 ```
 
 ## Load Unpacked (Chrome / Edge)
@@ -42,6 +46,16 @@ TubeFrame/
 2. Enable **Developer mode**.
 3. Click **Load unpacked** and select `TubeFrame/extension`.
 
+## uBlock Origin (MV2) Setup
+
+1. In uBlock Origin **Settings**, check **I am an advanced user**, click the gear icon, and set `userResourcesLocation` to the hosted raw URL of `ubo/tubeframe-scriptlet.js` (note: uBO fetches unauthenticated URLs, so host it locally or make the repo public before pointing at GitHub raw).
+2. Open **My filters**, paste the contents of [ubo/tubeframe.txt](ubo/tubeframe.txt), and click **Apply changes**.
+3. The `player_embed_es6*.vflset/*/base.js$script,redirect=noopjs` rule lets `m=root,base.js` natively load the rewritten `player_es6.vflset` URL using YouTube's own Trusted Types policy and CSP nonce — zero wasted `player_embed_es6` download.
+
+**Caveats vs. the MV3 extension:**
+- Requires **uBlock Origin (MV2)** — **uBlock Origin Lite (MV3)** does not support custom `userResourcesLocation` scriptlets.
+- uBO cannot inject an arbitrary `Referer` request header on top-frame `/embed/*` loads, so **Error 153** recovers cleanly on Play via the scriptlet's `WEB` client `1` fallback (showing the `hqdefault.jpg` thumbnail before Play instead of the pre-play title).
+
 ## Running Tests
 
 ```powershell
@@ -49,6 +63,7 @@ npm.cmd test
 # or individually:
 npm.cmd run test:rules
 npm.cmd run test:hook
+npm.cmd run test:ubo
 ```
 
 ## Ad-Blocker Compatibility & Required Dependencies
