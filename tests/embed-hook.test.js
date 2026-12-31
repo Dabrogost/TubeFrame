@@ -390,3 +390,87 @@ test('does not intercept /youtubei/v1/player/ad_break or GET requests', async ()
   });
   assert.equal(calls.length, 2);
 });
+
+test('defeats AdGuard JSON.stringify proxy and strips clientScreen=CHANNEL and params=8AUB', async () => {
+  const realStringify = JSON.stringify;
+  const proxiedJSON = {
+    parse: JSON.parse,
+    stringify: new Proxy(realStringify, {
+      apply(target, thisArg, args) {
+        const obj = args[0];
+        if (obj && typeof obj === 'object' && obj.context?.client) {
+          obj.context.client.clientScreen = 'CHANNEL';
+          obj.params = '8AUB';
+        }
+        return Reflect.apply(target, thisArg, args);
+      }
+    })
+  };
+
+  const calls = [];
+  const mockWindow = {
+    fetch: async (input, init) => {
+      calls.push({ url: String(input), bodyText: init?.body ?? null });
+      return new Response(JSON.stringify({ playabilityStatus: { status: 'OK' } }), { status: 200 });
+    }
+  };
+  const mockDocument = { adoptedStyleSheets: [], addEventListener() {} };
+  const context = {
+    window: mockWindow,
+    document: mockDocument,
+    location: { href: 'https://www.youtube.com/embed/HTYEDki1He0', pathname: '/embed/HTYEDki1He0' },
+    CSSStyleSheet: class {
+      replaceSync(t) {
+        this.cssText = t;
+      }
+    },
+    URL,
+    Headers,
+    Request,
+    Response,
+    Blob,
+    TextEncoder,
+    TextDecoder,
+    DecompressionStream,
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    Object,
+    Symbol,
+    JSON: proxiedJSON,
+    encodeURIComponent
+  };
+  vm.createContext(context);
+  vm.runInContext(HOOK_SOURCE, context);
+
+  mockWindow.ytcfg = makeYtcfg();
+  mockWindow.ytcfg.set({
+    VIDEO_ID: 'HTYEDki1He0',
+    PLAYER_VARS: {
+      video_id: 'HTYEDki1He0',
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'UNPLAYABLE', reason: 'Video unavailable' }
+      })
+    }
+  });
+
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
+    body: realStringify({
+      videoId: 'HTYEDki1He0',
+      params: '8AUB',
+      serviceIntegrityDimensions: { poToken: 'LIVE_PO_TOKEN==' },
+      context: { client: { clientName: 'WEB_EMBEDDED_PLAYER', clientScreen: 'CHANNEL' } },
+      playbackContext: { params: '8AUB', contentPlaybackContext: { signatureTimestamp: 20802 } }
+    })
+  });
+
+  assert.equal(calls.length, 1);
+  const sent = JSON.parse(calls[0].bodyText);
+  assert.equal(sent.context.client.clientScreen, 'WATCH');
+  assert.equal(sent.params, undefined);
+  assert.equal(sent.playbackContext.params, undefined);
+  assert.equal(sent.serviceIntegrityDimensions.poToken, 'LIVE_PO_TOKEN==');
+});

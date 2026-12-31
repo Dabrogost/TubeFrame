@@ -281,6 +281,9 @@ test('scriptlet recovers top-frame Error 153 on /embed/jNQXAC9IVRw and guards /e
   assert.equal(sent.contentCheckOk, true);
   assert.equal(sent.racyCheckOk, true);
   assert.equal(sent.context.client.clientName, 'WEB');
+  assert.equal(sent.context.client.clientScreen, 'WATCH');
+  assert.equal(sent.params, undefined);
+  assert.equal(sent.playbackContext.params, undefined);
   assert.equal(sent.context.thirdParty, undefined);
   assert.equal(sent.playbackContext.contentPlaybackContext.encryptedHostFlags, undefined);
   assert.equal(sent.playbackContext.contentPlaybackContext.ancestorOrigins, undefined);

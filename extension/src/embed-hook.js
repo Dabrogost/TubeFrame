@@ -270,6 +270,17 @@
     return JSON.parse(text);
   }
 
+  function serializePayload(obj) {
+    const parts = [];
+    for (const [key, value] of Object.entries(obj)) {
+      if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue;
+      const encoded = JSON.stringify(value);
+      if (encoded === undefined) continue;
+      parts.push(`${JSON.stringify(key)}:${encoded}`);
+    }
+    return `{${parts.join(',')}}`;
+  }
+
   function buildWatchCompatibleRequest(origInput, origInit, payload) {
     const isReq = isRequestInstance(origInput);
     const url = isReq ? origInput.url : String(origInput);
@@ -280,12 +291,16 @@
       contentCheckOk: true,
       racyCheckOk: true
     };
+    if (watchPayload.params === '8AUB' || watchPayload.params === 'eAFgAQ') {
+      delete watchPayload.params;
+    }
     if (payload.context && typeof payload.context === 'object') {
       const nextContext = { ...payload.context };
       if (payload.context.client && typeof payload.context.client === 'object') {
         nextContext.client = {
           ...payload.context.client,
           clientName: 'WEB',
+          clientScreen: 'WATCH',
           originalUrl: watchUrl
         };
       }
@@ -295,22 +310,24 @@
 
     delete watchPayload.serializedThirdPartyEmbedConfig;
 
-    if (
-      payload.playbackContext &&
-      typeof payload.playbackContext === 'object' &&
-      payload.playbackContext.contentPlaybackContext &&
-      typeof payload.playbackContext.contentPlaybackContext === 'object'
-    ) {
-      const nextContentCtx = {
-        ...payload.playbackContext.contentPlaybackContext,
-        referer: watchUrl
-      };
-      delete nextContentCtx.encryptedHostFlags;
-      delete nextContentCtx.ancestorOrigins;
-      watchPayload.playbackContext = {
-        ...payload.playbackContext,
-        contentPlaybackContext: nextContentCtx
-      };
+    if (payload.playbackContext && typeof payload.playbackContext === 'object') {
+      const nextPlaybackCtx = { ...payload.playbackContext };
+      if (nextPlaybackCtx.params === '8AUB' || nextPlaybackCtx.params === 'eAFgAQ') {
+        delete nextPlaybackCtx.params;
+      }
+      if (
+        payload.playbackContext.contentPlaybackContext &&
+        typeof payload.playbackContext.contentPlaybackContext === 'object'
+      ) {
+        const nextContentCtx = {
+          ...payload.playbackContext.contentPlaybackContext,
+          referer: watchUrl
+        };
+        delete nextContentCtx.encryptedHostFlags;
+        delete nextContentCtx.ancestorOrigins;
+        nextPlaybackCtx.contentPlaybackContext = nextContentCtx;
+      }
+      watchPayload.playbackContext = nextPlaybackCtx;
     }
 
     const baseHeaders = origInit?.headers ?? (isReq ? origInput.headers : undefined);
@@ -322,7 +339,7 @@
     const init = {
       method: 'POST',
       headers,
-      body: JSON.stringify(watchPayload)
+      body: serializePayload(watchPayload)
     };
 
     const preservedKeys = [

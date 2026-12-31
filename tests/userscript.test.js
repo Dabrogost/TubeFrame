@@ -401,3 +401,103 @@ test('patches ytcfg, guards /embed/videoseries, and recovers Error 153 via gzipp
   });
   assert.equal(playlist.calls[0].headers['x-youtube-client-name'], '56');
 });
+
+test('defeats AdGuard JSON.stringify proxy and strips clientScreen=CHANNEL and params=8AUB', async () => {
+  const realStringify = JSON.stringify;
+  const proxiedJSON = {
+    parse: JSON.parse,
+    stringify: new Proxy(realStringify, {
+      apply(target, thisArg, args) {
+        const obj = args[0];
+        if (obj && typeof obj === 'object' && obj.context?.client) {
+          obj.context.client.clientScreen = 'CHANNEL';
+          obj.params = '8AUB';
+        }
+        return Reflect.apply(target, thisArg, args);
+      }
+    })
+  };
+
+  const calls = [];
+  const mockWindow = {
+    fetch: async (input, init) => {
+      calls.push({ url: String(input), bodyText: init?.body ?? null });
+      return new Response(JSON.stringify({ playabilityStatus: { status: 'OK' } }), { status: 200 });
+    },
+    addEventListener() {}
+  };
+  const mockDocument = {
+    documentElement: {},
+    adoptedStyleSheets: [],
+    addEventListener() {},
+    querySelectorAll: () => []
+  };
+  class MockNode {}
+  MockNode.prototype.appendChild = (n) => n;
+  MockNode.prototype.insertBefore = (n) => n;
+  class MockMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const context = {
+    window: mockWindow,
+    document: mockDocument,
+    location: { href: 'https://www.youtube.com/embed/_TACvHnbng8', pathname: '/embed/_TACvHnbng8' },
+    Node: MockNode,
+    MutationObserver: MockMutationObserver,
+    CSSStyleSheet: class {
+      replaceSync(t) {
+        this.cssText = t;
+      }
+    },
+    URL,
+    Headers,
+    Request,
+    Response,
+    Blob,
+    TextEncoder,
+    TextDecoder,
+    DecompressionStream,
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    Object,
+    Symbol,
+    JSON: proxiedJSON,
+    encodeURIComponent
+  };
+  vm.createContext(context);
+  vm.runInContext(USERSCRIPT_SOURCE, context);
+
+  mockWindow.ytcfg = makeYtcfg();
+  mockWindow.ytcfg.set({
+    VIDEO_ID: '_TACvHnbng8',
+    PLAYER_VARS: {
+      video_id: '_TACvHnbng8',
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'UNPLAYABLE', reason: 'Video unavailable' }
+      })
+    }
+  });
+
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
+    body: realStringify({
+      videoId: '_TACvHnbng8',
+      params: '8AUB',
+      serviceIntegrityDimensions: { poToken: 'LIVE_PO_TOKEN==' },
+      context: { client: { clientName: 'WEB_EMBEDDED_PLAYER', clientScreen: 'CHANNEL' } },
+      playbackContext: { params: '8AUB', contentPlaybackContext: { signatureTimestamp: 20802 } }
+    })
+  });
+
+  assert.equal(calls.length, 1);
+  const sent = JSON.parse(calls[0].bodyText);
+  assert.equal(sent.context.client.clientScreen, 'WATCH');
+  assert.equal(sent.params, undefined);
+  assert.equal(sent.playbackContext.params, undefined);
+  assert.equal(sent.serviceIntegrityDimensions.poToken, 'LIVE_PO_TOKEN==');
+});
