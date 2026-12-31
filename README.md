@@ -4,10 +4,12 @@ Restores YouTube's classic embedded player UI, fixes direct top-frame `/embed/*`
 
 ## Features
 
-- **Classic Embed Player UI:** Swaps the stripped embed bundle to the matching `player_es6.vflset` build, suppresses the EMC3DS overlay, and keeps Delhi redesign flags off.
-- **Direct Top-Frame Playback:** Fixes **Error 153** when opening `/embed/<id>` directly in a browser tab.
-- **Embed-Restricted Recovery:** Detects `UNPLAYABLE` / embedding-disabled videos and recovers playback with watch-compatible `WEB` context while keeping live BotGuard tokens intact.
-- **Lightweight & Ad-Blocker Friendly:** No remote code loaders, no synchronous XHR, no default Trusted Types override, and no need to disable your ad-blocker.
+* **Classic player:** Brings back the old embed controls in place of the new overlay.
+* **Direct links:** Opening `/embed/<id>` in a tab plays the video instead of showing Error 153.
+* **Embed-disabled videos:** Plays many videos that would normally send you to YouTube.
+* **Small and self-contained:** One script, no hidden iframes, no third-party servers.
+* **Safe fallback:** If YouTube renames its embed player, TubeFrame leaves the new UI alone.
+* **Ad-blocker friendly:** Tested with uBlock Origin, AdGuard, and Chroma.
 
 ## Install — Chrome / Edge (MV3 Extension)
 
