@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TubeFrame
 // @namespace    https://github.com/Dabrogost/TubeFrame
-// @version      0.1.2
+// @version      0.1.3
 // @description  Restores YouTube's classic embedded player UI, fixes direct top-frame /embed/* playback, and recovers embed-restricted videos.
 // @author       Dabrogost
 // @license      GPL-3.0-or-later

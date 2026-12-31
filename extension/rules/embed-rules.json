@@ -11,7 +11,9 @@
     "condition": {
       "regexFilter": "^(https://www\\.youtube(?:-nocookie)?\\.com/s/player/[^/]+)/player_embed_es6(?:_tcl)?\\.vflset/(.+)$",
       "resourceTypes": [
-        "script"
+        "script",
+        "xmlhttprequest",
+        "other"
       ]
     }
   },

@@ -84,7 +84,7 @@ test('Rule 1 redirects embed player bundles to player_es6.vflset', () => {
   const [rule] = readJson(path.join(EXT_DIR, 'rules', 'embed-rules.json'));
   assert.equal(rule.id, 1);
   assert.equal(rule.action.type, 'redirect');
-  assert.deepEqual(rule.condition.resourceTypes, ['script']);
+  assert.deepEqual(rule.condition.resourceTypes, ['script', 'xmlhttprequest', 'other']);
 
   const re = new RegExp(rule.condition.regexFilter);
   const sub = rule.action.redirect.regexSubstitution.replace(/\\(\d+)/g, '$$$1');

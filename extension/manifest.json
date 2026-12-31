@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TubeFrame",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Restores the classic YouTube embedded player UI, enables direct top-frame embed playback, and recovers embed-restricted videos.",
   "minimum_chrome_version": "111",
   "icons": {

@@ -6,6 +6,7 @@
 
   const HOOK_GUARD = Symbol('tubeframe_installed');
   const YTCFG_GUARD = Symbol('tubeframe_ytcfg_wrapped');
+  const WRITE_EMBED_GUARD = Symbol('tubeframe_write_embed_wrapped');
 
   if (window[HOOK_GUARD]) return;
   window[HOOK_GUARD] = true;
@@ -23,6 +24,8 @@
 
   const EMBED_BUNDLE_RE = /\/player_embed_es6(?:_tcl)?\.vflset\//;
   const CLASSIC_BUNDLE_SEG = '/player_es6.vflset/';
+  const CLASSIC_BASE_RE = /\/player_es6\.vflset\/.*\/base\.js(?:[?#]|$)/;
+  const BASE_SCRIPT_RE = /\/base\.js(?:[?#]|$)/;
   const RECOVERABLE_STATUSES = new Set(['UNPLAYABLE', 'ERROR', 'CONTENT_CHECK_REQUIRED']);
   const MINIMAL_FLAG_OVERRIDES = Object.freeze({
     delhi_modern_web_player: 'false',
@@ -55,6 +58,68 @@
       },
       { once: true }
     );
+  }
+
+  // Fallback for soft reloads where YouTube's Service Worker or HTTP cache bypasses DNR Rule 1.
+  function shouldForceClassicPlayerReload() {
+    if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+      return true;
+    }
+    const entries = performance.getEntriesByType('resource');
+    if (!Array.isArray(entries)) return true;
+    if (entries.some((e) => typeof e?.name === 'string' && CLASSIC_BASE_RE.test(e.name))) {
+      return false;
+    }
+    const embedEntries = entries.filter(
+      (e) => typeof e?.name === 'string' && EMBED_BUNDLE_RE.test(e.name) && BASE_SCRIPT_RE.test(e.name)
+    );
+    if (embedEntries.length === 0) return false;
+    const latest = embedEntries[embedEntries.length - 1];
+    return !(latest.redirectEnd > 0 && !(latest.workerStart > 0));
+  }
+
+  let playerSwapped = false;
+  function wrapWriteEmbed(fn) {
+    if (typeof fn !== 'function' || fn[WRITE_EMBED_GUARD]) return fn;
+    const wrapped = function (...args) {
+      if (!playerSwapped) {
+        playerSwapped = true;
+        if (shouldForceClassicPlayerReload()) {
+          try {
+            const app = window.yt?.player?.Application;
+            if (app && typeof app === 'object') {
+              delete app.create;
+              delete app.createAlternate;
+            }
+          } catch {
+            // Proceed even if Application is sealed or inaccessible.
+          }
+        }
+      }
+      return fn.apply(this, args);
+    };
+    wrapped[WRITE_EMBED_GUARD] = true;
+    return wrapped;
+  }
+
+  let writeEmbedRef = typeof window.writeEmbed === 'function' ? wrapWriteEmbed(window.writeEmbed) : undefined;
+  if (writeEmbedRef) {
+    window.writeEmbed = writeEmbedRef;
+  } else {
+    try {
+      Object.defineProperty(window, 'writeEmbed', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return writeEmbedRef;
+        },
+        set(val) {
+          writeEmbedRef = wrapWriteEmbed(val);
+        }
+      });
+    } catch {
+      // Property may already be non-configurable in unusual environments.
+    }
   }
 
   function patchSerializedFlags(serialized) {
