@@ -1,0 +1,392 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HOOK_SOURCE = fs.readFileSync(path.join(ROOT, 'extension', 'src', 'embed-hook.js'), 'utf8');
+
+function createHarness({
+  href = 'https://www.youtube.com/embed/HTYEDki1He0',
+  pathname = '/embed/HTYEDki1He0',
+  throwAdoptedStyleSheetsOnce = false,
+  preExistingYtcfg = null
+} = {}) {
+  const calls = [];
+  let nextResponseFactory = () =>
+    new Response(JSON.stringify({ playabilityStatus: { status: 'OK' } }), { status: 200 });
+
+  let adopted = [];
+  let throwCount = throwAdoptedStyleSheetsOnce ? 1 : 0;
+  const listeners = new Map();
+
+  class MockCSSStyleSheet {
+    replaceSync(text) {
+      this.cssText = text;
+    }
+  }
+
+  const mockDocument = {
+    get adoptedStyleSheets() {
+      if (throwCount > 0) {
+        throwCount--;
+        throw new Error('adoptedStyleSheets not ready');
+      }
+      return adopted;
+    },
+    set adoptedStyleSheets(value) {
+      adopted = value;
+    },
+    addEventListener(type, cb) {
+      listeners.set(type, cb);
+    }
+  };
+
+  const mockWindow = {
+    fetch: async (input, init) => {
+      const isReq = input instanceof Request;
+      const url = isReq ? input.url : String(input);
+      const method = (init?.method || (isReq ? input.method : 'GET')).toUpperCase();
+      const headers = new Headers(init?.headers ?? (isReq ? input.headers : undefined));
+      let bodyText = null;
+      let bodyRaw = null;
+      if (init?.body != null) {
+        if (typeof init.body === 'string') bodyText = init.body;
+        else bodyRaw = init.body;
+      } else if (isReq && method !== 'GET') {
+        bodyRaw = await input.clone().arrayBuffer();
+      }
+      calls.push({ url, method, headers: Object.fromEntries(headers.entries()), bodyText, bodyRaw });
+      return nextResponseFactory(url, headers, bodyText, bodyRaw);
+    }
+  };
+
+  if (preExistingYtcfg) {
+    mockWindow.ytcfg = preExistingYtcfg;
+  }
+
+  const context = {
+    window: mockWindow,
+    document: mockDocument,
+    location: { href, pathname },
+    CSSStyleSheet: MockCSSStyleSheet,
+    URL,
+    Headers,
+    Request,
+    Response,
+    Blob,
+    TextEncoder,
+    TextDecoder,
+    DecompressionStream,
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    Object,
+    Symbol,
+    JSON,
+    encodeURIComponent
+  };
+
+  vm.createContext(context);
+  vm.runInContext(HOOK_SOURCE, context);
+
+  return {
+    mockWindow,
+    mockDocument,
+    listeners,
+    calls,
+    getAdopted: () => adopted,
+    setNextResponseFactory: (fn) => {
+      nextResponseFactory = fn;
+    }
+  };
+}
+
+function makeYtcfg() {
+  return {
+    data_: {},
+    d() {
+      return this.data_;
+    },
+    get(k, o) {
+      return k in this.d() ? this.d()[k] : o;
+    },
+    set(...args) {
+      if (args.length > 1) this.d()[args[0]] = args[1];
+      else Object.assign(this.d(), args[0]);
+    }
+  };
+}
+
+test('injects EMC3DS hide stylesheet immediately and supports DOMContentLoaded fallback', () => {
+  const immediate = createHarness();
+  assert.equal(immediate.getAdopted().length, 1);
+  assert.match(immediate.getAdopted()[0].cssText, /#player-controls\.ytPlayerControlsContainerHost/);
+  assert.equal(immediate.listeners.has('DOMContentLoaded'), false);
+
+  const deferred = createHarness({ throwAdoptedStyleSheetsOnce: true });
+  assert.equal(deferred.getAdopted().length, 0);
+  assert.equal(deferred.listeners.has('DOMContentLoaded'), true);
+  deferred.listeners.get('DOMContentLoaded')();
+  assert.equal(deferred.getAdopted().length, 1);
+  assert.match(deferred.getAdopted()[0].cssText, /#player-controls\.ytPlayerControlsContainerHost/);
+});
+
+test('patches ytcfg.set (1-arg, 2-arg, and pre-existing ytcfg) with minimal flag diff', () => {
+  const preExisting = makeYtcfg();
+  preExisting.data_ = {
+    VIDEO_ID: 'PREEXIST123',
+    WEB_PLAYER_CONTEXT_CONFIGS: {
+      WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER: {
+        embedsEnableEmc3ds: true,
+        disableOrganicUi: true,
+        jsUrl: '/s/player/e03ac44d/player_embed_es6_tcl.vflset/en_US/base.js',
+        serializedExperimentFlags: 'keep=yes'
+      }
+    },
+    PLAYER_VARS: {
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'ERROR', reason: 'Error 153' }
+      })
+    }
+  };
+
+  const { mockWindow } = createHarness({ preExistingYtcfg: preExisting });
+  const preWpcc = mockWindow.ytcfg.get('WEB_PLAYER_CONTEXT_CONFIGS').WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
+  assert.equal(preWpcc.embedsEnableEmc3ds, false);
+  assert.equal(preWpcc.disableOrganicUi, false);
+  assert.equal(preWpcc.jsUrl, '/s/player/e03ac44d/player_es6.vflset/en_US/base.js');
+  assert.equal(
+    preWpcc.serializedExperimentFlags,
+    'keep=yes&delhi_modern_web_player=false&delhi_modern_web_player_icons=false'
+  );
+  const preEpr = JSON.parse(mockWindow.ytcfg.get('PLAYER_VARS').embedded_player_response);
+  assert.deepEqual(preEpr.previewPlayabilityStatus, { status: 'OK', playableInEmbed: true });
+  assert.equal(
+    preEpr.embedPreview.thumbnailPreviewRenderer.defaultThumbnail.thumbnails[0].url,
+    'https://i.ytimg.com/vi/PREEXIST123/hqdefault.jpg'
+  );
+
+  // 1-arg object form
+  mockWindow.ytcfg.set({
+    VIDEO_ID: 'HTYEDki1He0',
+    WEB_PLAYER_CONTEXT_CONFIGS: {
+      WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER: {
+        embedsEnableEmc3ds: true,
+        disableOrganicUi: true,
+        jsUrl: '/s/player/e03ac44d/player_embed_es6.vflset/en_US/base.js',
+        trustedJsUrl: {
+          privateDoNotAccessOrElseTrustedResourceUrlWrappedValue:
+            '/s/player/e03ac44d/player_embed_es6_tcl.vflset/en_US/base.js'
+        },
+        serializedExperimentFlags: 'foo=1&delhi_modern_web_player=true&bar=a=b&keep=true'
+      }
+    },
+    PLAYER_VARS: {
+      video_id: 'HTYEDki1He0',
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'UNPLAYABLE', reason: 'Video unavailable' }
+      })
+    }
+  });
+
+  const wpcc1 = mockWindow.ytcfg.get('WEB_PLAYER_CONTEXT_CONFIGS').WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
+  assert.equal(wpcc1.jsUrl, '/s/player/e03ac44d/player_es6.vflset/en_US/base.js');
+  assert.equal(
+    wpcc1.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue,
+    '/s/player/e03ac44d/player_es6.vflset/en_US/base.js'
+  );
+  assert.equal(
+    wpcc1.serializedExperimentFlags,
+    'foo=1&delhi_modern_web_player=false&bar=a=b&keep=true&delhi_modern_web_player_icons=false'
+  );
+
+  // 2-arg form
+  mockWindow.ytcfg.set('WEB_PLAYER_CONTEXT_CONFIGS', {
+    WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER: {
+      embedsEnableEmc3ds: true,
+      disableOrganicUi: true,
+      jsUrl: '/s/player/abcd1234/player_embed_es6_tcl.vflset/en_US/base.js',
+      serializedExperimentFlags: 'alpha=1'
+    }
+  });
+  const wpcc2 = mockWindow.ytcfg.get('WEB_PLAYER_CONTEXT_CONFIGS').WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
+  assert.equal(wpcc2.jsUrl, '/s/player/abcd1234/player_es6.vflset/en_US/base.js');
+  assert.equal(
+    wpcc2.serializedExperimentFlags,
+    'alpha=1&delhi_modern_web_player=false&delhi_modern_web_player_icons=false'
+  );
+});
+
+test('videoseries playlist guard skips restrictedVideoIds and broken thumbnail synthesis', async () => {
+  const { mockWindow, calls } = createHarness({
+    href: 'https://www.youtube.com/embed/videoseries?list=PL123',
+    pathname: '/embed/videoseries'
+  });
+
+  mockWindow.ytcfg = makeYtcfg();
+  mockWindow.ytcfg.set({
+    PLAYER_VARS: {
+      video_id: 'videoseries',
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'UNPLAYABLE', reason: 'Video unavailable' }
+      })
+    }
+  });
+
+  const epr = JSON.parse(mockWindow.ytcfg.get('PLAYER_VARS').embedded_player_response);
+  assert.deepEqual(epr.previewPlayabilityStatus, { status: 'OK', playableInEmbed: true });
+  assert.equal(epr.embedPreview, undefined, 'Should not synthesize /vi/videoseries/hqdefault.jpg');
+
+  // Verify 'videoseries' was NOT added to restrictedVideoIds (so fetch is not proactively rewritten)
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ videoId: 'videoseries', context: { client: { clientName: 'WEB_EMBEDDED_PLAYER' } } })
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers['x-youtube-client-name'], '56');
+});
+
+test('proactively rewrites gzipped /youtubei/v1/player request for pre-flagged restricted video', async () => {
+  const { mockWindow, calls } = createHarness();
+  mockWindow.ytcfg = makeYtcfg();
+  mockWindow.ytcfg.set({
+    VIDEO_ID: 'HTYEDki1He0',
+    PLAYER_VARS: {
+      video_id: 'HTYEDki1He0',
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'UNPLAYABLE', reason: 'Video unavailable' }
+      })
+    }
+  });
+
+  const payload = {
+    videoId: 'HTYEDki1He0',
+    cpn: 'TESTCPN123',
+    serializedThirdPartyEmbedConfig: '{}',
+    serviceIntegrityDimensions: { poToken: 'LIVE_PO_TOKEN==' },
+    context: {
+      client: {
+        clientName: 'WEB_EMBEDDED_PLAYER',
+        clientVersion: '2.20261222.00.00',
+        originalUrl: 'https://www.youtube.com/embed/HTYEDki1He0',
+        visitorData: 'VISITOR123'
+      },
+      thirdParty: { embedUrl: 'https://example.com/' }
+    },
+    playbackContext: {
+      contentPlaybackContext: {
+        referer: 'https://www.youtube.com/embed/HTYEDki1He0',
+        signatureTimestamp: 20802,
+        ancestorOrigins: ['https://example.com'],
+        encryptedHostFlags: 'HOST_FLAGS'
+      }
+    }
+  };
+
+  const gzBytes = new Uint8Array(zlib.gzipSync(JSON.stringify(payload)));
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: {
+      'Content-Encoding': 'gzip',
+      'X-YouTube-Client-Name': '56',
+      'X-YouTube-Client-Version': '2.20261222.00.00'
+    },
+    body: gzBytes
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers['x-youtube-client-name'], '1');
+  assert.equal(calls[0].headers['content-encoding'], undefined);
+  assert.equal(calls[0].headers['content-type'], 'application/json');
+
+  const sent = JSON.parse(calls[0].bodyText);
+  assert.equal(sent.contentCheckOk, true);
+  assert.equal(sent.racyCheckOk, true);
+  assert.equal(sent.context.client.clientName, 'WEB');
+  assert.equal(sent.context.client.originalUrl, 'https://www.youtube.com/watch?v=HTYEDki1He0');
+  assert.equal(sent.context.client.visitorData, 'VISITOR123');
+  assert.equal(sent.context.thirdParty, undefined);
+  assert.equal(sent.serializedThirdPartyEmbedConfig, undefined);
+  assert.equal(sent.playbackContext.contentPlaybackContext.referer, 'https://www.youtube.com/watch?v=HTYEDki1He0');
+  assert.equal(sent.playbackContext.contentPlaybackContext.encryptedHostFlags, undefined);
+  assert.equal(sent.playbackContext.contentPlaybackContext.ancestorOrigins, undefined);
+  assert.equal(sent.playbackContext.contentPlaybackContext.signatureTimestamp, 20802);
+  assert.equal(sent.serviceIntegrityDimensions.poToken, 'LIVE_PO_TOKEN==');
+  assert.equal(sent.cpn, 'TESTCPN123');
+});
+
+test('retries once on UNPLAYABLE response via cloned gzipped Request and never loops', async () => {
+  const { mockWindow, calls, setNextResponseFactory } = createHarness();
+  const payload = {
+    videoId: 'OTHERVIDEO1',
+    serviceIntegrityDimensions: { poToken: 'LIVE_PO_TOKEN==' },
+    context: {
+      client: { clientName: 'WEB_EMBEDDED_PLAYER', originalUrl: 'https://www.youtube.com/embed/OTHERVIDEO1' },
+      thirdParty: { embedUrl: 'https://example.com/' }
+    },
+    playbackContext: { contentPlaybackContext: { signatureTimestamp: 20802 } }
+  };
+
+  // Gzip magic-byte detection without Content-Encoding header
+  const req1 = new Request('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'X-YouTube-Client-Name': '56' },
+    body: zlib.gzipSync(JSON.stringify(payload))
+  });
+
+  let attempt = 0;
+  setNextResponseFactory(() => {
+    attempt++;
+    return new Response(
+      JSON.stringify({ playabilityStatus: { status: attempt === 1 ? 'UNPLAYABLE' : 'OK' } }),
+      { status: 200 }
+    );
+  });
+
+  const res1 = await mockWindow.fetch(req1);
+  assert.equal((await res1.json()).playabilityStatus.status, 'OK');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].headers['x-youtube-client-name'], '56');
+  assert.equal(calls[1].headers['x-youtube-client-name'], '1');
+  const sentRetry = JSON.parse(calls[1].bodyText);
+  assert.equal(sentRetry.contentCheckOk, true);
+  assert.equal(sentRetry.racyCheckOk, true);
+  assert.equal(sentRetry.serviceIntegrityDimensions.poToken, 'LIVE_PO_TOKEN==');
+
+  // If a retry also returns UNPLAYABLE, it must stop after 1 retry (2 total calls)
+  const fresh = createHarness();
+  fresh.setNextResponseFactory(
+    () => new Response(JSON.stringify({ playabilityStatus: { status: 'UNPLAYABLE' } }), { status: 200 })
+  );
+  const res2 = await fresh.mockWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, videoId: 'STILLBLOCKED' })
+  });
+  assert.equal((await res2.json()).playabilityStatus.status, 'UNPLAYABLE');
+  assert.equal(fresh.calls.length, 2, 'Must not retry more than once');
+});
+
+test('does not intercept /youtubei/v1/player/ad_break or GET requests', async () => {
+  const { mockWindow, calls, setNextResponseFactory } = createHarness();
+  setNextResponseFactory(
+    () => new Response(JSON.stringify({ playabilityStatus: { status: 'UNPLAYABLE' } }), { status: 200 })
+  );
+
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/player/ad_break', {
+    method: 'POST',
+    body: JSON.stringify({ videoId: 'ADBREAKVID' })
+  });
+  assert.equal(calls.length, 1);
+
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'GET'
+  });
+  assert.equal(calls.length, 2);
+});

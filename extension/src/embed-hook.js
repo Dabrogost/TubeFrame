@@ -1,0 +1,385 @@
+(() => {
+  'use strict';
+
+  const HOOK_GUARD = Symbol('tubeframe_installed');
+  const YTCFG_GUARD = Symbol('tubeframe_ytcfg_wrapped');
+
+  if (window[HOOK_GUARD]) return;
+  window[HOOK_GUARD] = true;
+
+  const EMBED_BUNDLE_RE = /\/player_embed_es6(?:_tcl)?\.vflset\//;
+  const CLASSIC_BUNDLE_SEG = '/player_es6.vflset/';
+  const MINIMAL_FLAG_OVERRIDES = Object.freeze({
+    delhi_modern_web_player: 'false',
+    delhi_modern_web_player_icons: 'false'
+  });
+
+  const restrictedVideoIds = new Set();
+  const rawPathId = location.pathname.match(/^\/embed\/([^/?#]+)/)?.[1] || '';
+  const currentVideoId = rawPathId === 'videoseries' ? '' : rawPathId;
+
+  // Defense-in-depth hide for the EMC3DS overlay container (Trusted Types safe).
+  function injectOverlayHideStyle() {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(
+        '#player-controls.ytPlayerControlsContainerHost { display: none !important; pointer-events: none !important; }'
+      );
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (!injectOverlayHideStyle() && typeof document.addEventListener === 'function') {
+    document.addEventListener(
+      'DOMContentLoaded',
+      () => {
+        injectOverlayHideStyle();
+      },
+      { once: true }
+    );
+  }
+
+  function patchSerializedFlags(serialized) {
+    const flags = new Map();
+    for (const part of serialized.split('&')) {
+      if (!part) continue;
+      const eq = part.indexOf('=');
+      if (eq === -1) {
+        flags.set(part, '');
+      } else {
+        flags.set(part.slice(0, eq), part.slice(eq + 1));
+      }
+    }
+    for (const [key, value] of Object.entries(MINIMAL_FLAG_OVERRIDES)) {
+      flags.set(key, value);
+    }
+    const out = [];
+    for (const [key, value] of flags.entries()) {
+      out.push(`${key}=${value}`);
+    }
+    return out.join('&');
+  }
+
+  function patchWebPlayerContextConfigs(configs) {
+    const wpcc = configs?.WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
+    if (!wpcc || typeof wpcc !== 'object') return;
+
+    wpcc.embedsEnableEmc3ds = false;
+    wpcc.disableOrganicUi = false;
+
+    if (typeof wpcc.jsUrl === 'string') {
+      wpcc.jsUrl = wpcc.jsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
+    }
+    if (typeof wpcc.trustedJsUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue === 'string') {
+      wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue =
+        wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue.replace(
+          EMBED_BUNDLE_RE,
+          CLASSIC_BUNDLE_SEG
+        );
+    }
+    if (typeof wpcc.serializedExperimentFlags === 'string') {
+      wpcc.serializedExperimentFlags = patchSerializedFlags(wpcc.serializedExperimentFlags);
+    }
+  }
+
+  function patchPlayerVars(playerVars, fallbackVideoId) {
+    if (!playerVars || typeof playerVars !== 'object') return;
+
+    const rawVid = playerVars.video_id || fallbackVideoId || currentVideoId;
+    const vid = rawVid === 'videoseries' ? '' : rawVid;
+    if (typeof playerVars.embedded_player_response !== 'string') return;
+
+    let epr;
+    try {
+      epr = JSON.parse(playerVars.embedded_player_response);
+    } catch {
+      return;
+    }
+
+    const status = epr?.previewPlayabilityStatus?.status;
+    if (status !== 'UNPLAYABLE' && status !== 'ERROR') return;
+
+    if (vid) {
+      restrictedVideoIds.add(vid);
+    }
+
+    epr.previewPlayabilityStatus = {
+      status: 'OK',
+      playableInEmbed: true
+    };
+
+    if (!epr.embedPreview && vid) {
+      epr.embedPreview = {
+        thumbnailPreviewRenderer: {
+          defaultThumbnail: {
+            thumbnails: [
+              {
+                url: `https://i.ytimg.com/vi/${encodeURIComponent(vid)}/hqdefault.jpg`,
+                width: 480,
+                height: 360
+              }
+            ]
+          }
+        }
+      };
+    }
+
+    playerVars.embedded_player_response = JSON.stringify(epr);
+  }
+
+  function patchConfigObject(obj) {
+    if (!obj || typeof obj !== 'object') return;
+    if ('WEB_PLAYER_CONTEXT_CONFIGS' in obj) {
+      patchWebPlayerContextConfigs(obj.WEB_PLAYER_CONTEXT_CONFIGS);
+    }
+    if ('PLAYER_VARS' in obj) {
+      patchPlayerVars(obj.PLAYER_VARS, obj.VIDEO_ID);
+    }
+  }
+
+  function wrapYtcfg(obj) {
+    if (!obj || typeof obj !== 'object' || obj[YTCFG_GUARD]) return obj;
+    obj[YTCFG_GUARD] = true;
+
+    const patchExisting = () => {
+      try {
+        if (obj.data_ && typeof obj.data_ === 'object') {
+          patchConfigObject(obj.data_);
+        }
+        if (typeof obj.d === 'function') {
+          const data = obj.d();
+          if (data && typeof data === 'object' && data !== obj.data_) {
+            patchConfigObject(data);
+          }
+        }
+      } catch {
+        // Leave existing config untouched if inaccessible.
+      }
+    };
+
+    const hookSet = (fn) => {
+      if (typeof fn !== 'function' || fn[YTCFG_GUARD]) return fn;
+      const wrapped = function (...args) {
+        try {
+          if (args.length > 1) {
+            const [key, val] = args;
+            if (key === 'WEB_PLAYER_CONTEXT_CONFIGS') {
+              patchWebPlayerContextConfigs(val);
+            } else if (key === 'PLAYER_VARS') {
+              const fallbackVid = typeof obj.get === 'function' ? obj.get('VIDEO_ID') : undefined;
+              patchPlayerVars(val, fallbackVid);
+            }
+          } else if (args[0] && typeof args[0] === 'object') {
+            patchConfigObject(args[0]);
+          }
+        } catch {
+          // Never block YouTube's config initialization.
+        }
+        return fn.apply(this, args);
+      };
+      wrapped[YTCFG_GUARD] = true;
+      return wrapped;
+    };
+
+    if (typeof obj.set === 'function') {
+      obj.set = hookSet(obj.set);
+    }
+
+    patchExisting();
+    return obj;
+  }
+
+  let ytcfgRef = window.ytcfg ? wrapYtcfg(window.ytcfg) : undefined;
+  if (!ytcfgRef) {
+    try {
+      Object.defineProperty(window, 'ytcfg', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return ytcfgRef;
+        },
+        set(val) {
+          ytcfgRef = wrapYtcfg(val);
+        }
+      });
+    } catch {
+      // Property may already be non-configurable in unusual environments.
+    }
+  }
+
+  // Gzip-aware window.fetch hook for /youtubei/v1/player restricted-video recovery.
+  const nativeFetch = window.fetch;
+  if (typeof nativeFetch !== 'function') return;
+
+  function isPlayerApiUrl(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl, location.href);
+      return parsed.pathname === '/youtubei/v1/player';
+    } catch {
+      return false;
+    }
+  }
+
+  function isRequestInstance(value) {
+    return typeof Request === 'function' && value instanceof Request;
+  }
+
+  async function readBodyAsBytes(body, requestObj) {
+    if (body == null) {
+      if (requestObj) {
+        const buf = await requestObj.clone().arrayBuffer();
+        return new Uint8Array(buf);
+      }
+      return null;
+    }
+    if (typeof body === 'string') {
+      return new TextEncoder().encode(body);
+    }
+    if (body instanceof ArrayBuffer) {
+      return new Uint8Array(body);
+    }
+    if (ArrayBuffer.isView(body)) {
+      return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+    }
+    if (typeof Blob === 'function' && body instanceof Blob) {
+      const buf = await body.arrayBuffer();
+      return new Uint8Array(buf);
+    }
+    return null;
+  }
+
+  async function decodeJsonBody(bytes, contentEncoding) {
+    if (!bytes || bytes.byteLength === 0) return null;
+    const isGzip =
+      (typeof contentEncoding === 'string' && contentEncoding.toLowerCase().includes('gzip')) ||
+      (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b);
+
+    let text;
+    if (isGzip) {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      text = await new Response(stream).text();
+    } else {
+      text = new TextDecoder().decode(bytes);
+    }
+    return JSON.parse(text);
+  }
+
+  function buildWatchCompatibleRequest(origInput, origInit, payload) {
+    const isReq = isRequestInstance(origInput);
+    const url = isReq ? origInput.url : String(origInput);
+    const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(payload.videoId)}`;
+
+    const watchPayload = {
+      ...payload,
+      contentCheckOk: true,
+      racyCheckOk: true
+    };
+    if (payload.context && typeof payload.context === 'object') {
+      const nextContext = { ...payload.context };
+      if (payload.context.client && typeof payload.context.client === 'object') {
+        nextContext.client = {
+          ...payload.context.client,
+          clientName: 'WEB',
+          originalUrl: watchUrl
+        };
+      }
+      delete nextContext.thirdParty;
+      watchPayload.context = nextContext;
+    }
+
+    delete watchPayload.serializedThirdPartyEmbedConfig;
+
+    if (
+      payload.playbackContext &&
+      typeof payload.playbackContext === 'object' &&
+      payload.playbackContext.contentPlaybackContext &&
+      typeof payload.playbackContext.contentPlaybackContext === 'object'
+    ) {
+      const nextContentCtx = {
+        ...payload.playbackContext.contentPlaybackContext,
+        referer: watchUrl
+      };
+      delete nextContentCtx.encryptedHostFlags;
+      delete nextContentCtx.ancestorOrigins;
+      watchPayload.playbackContext = {
+        ...payload.playbackContext,
+        contentPlaybackContext: nextContentCtx
+      };
+    }
+
+    const baseHeaders = origInit?.headers ?? (isReq ? origInput.headers : undefined);
+    const headers = new Headers(baseHeaders);
+    headers.set('X-YouTube-Client-Name', '1');
+    headers.delete('Content-Encoding');
+    headers.set('Content-Type', 'application/json');
+
+    const init = {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(watchPayload)
+    };
+
+    const preservedKeys = [
+      'credentials',
+      'mode',
+      'cache',
+      'redirect',
+      'referrerPolicy',
+      'integrity',
+      'keepalive',
+      'signal'
+    ];
+    for (const key of preservedKeys) {
+      const value = origInit && key in origInit ? origInit[key] : isReq ? origInput[key] : undefined;
+      if (value !== undefined) {
+        init[key] = value;
+      }
+    }
+
+    return { url, init };
+  }
+
+  window.fetch = async function patchedFetch(input, init) {
+    const isReq = isRequestInstance(input);
+    const url = isReq ? input.url : String(input);
+    const method = (init?.method || (isReq ? input.method : 'GET')).toUpperCase();
+
+    if (method !== 'POST' || !isPlayerApiUrl(url)) {
+      return nativeFetch.call(this, input, init);
+    }
+
+    let payload = null;
+    try {
+      const headers = new Headers(init?.headers ?? (isReq ? input.headers : undefined));
+      const bytes = await readBodyAsBytes(init?.body, isReq ? input : null);
+      payload = await decodeJsonBody(bytes, headers.get('Content-Encoding'));
+    } catch {
+      return nativeFetch.call(this, input, init);
+    }
+
+    if (!payload || typeof payload !== 'object' || typeof payload.videoId !== 'string') {
+      return nativeFetch.call(this, input, init);
+    }
+
+    if (restrictedVideoIds.has(payload.videoId)) {
+      const watchReq = buildWatchCompatibleRequest(input, init, payload);
+      return nativeFetch.call(this, watchReq.url, watchReq.init);
+    }
+
+    const response = await nativeFetch.call(this, input, init);
+    try {
+      const data = await response.clone().json();
+      if (data?.playabilityStatus?.status === 'UNPLAYABLE') {
+        restrictedVideoIds.add(payload.videoId);
+        const watchReq = buildWatchCompatibleRequest(input, init, payload);
+        return await nativeFetch.call(this, watchReq.url, watchReq.init);
+      }
+    } catch {
+      // Return original response if cloning/parsing fails.
+    }
+    return response;
+  };
+})();

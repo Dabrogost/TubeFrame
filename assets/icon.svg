@@ -1,0 +1,7 @@
+<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="TubeFrame logo">
+  <g fill="none" stroke="#E52D27" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M34 22H16v84h18" />
+    <path d="M94 22h18v84H94" />
+  </g>
+  <path d="M47 38L89 64L47 90Z" fill="#E52D27" stroke="#E52D27" stroke-width="6" stroke-linejoin="round" />
+</svg>
