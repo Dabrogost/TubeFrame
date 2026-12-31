@@ -1,6 +1,6 @@
 # TubeFrame
 
-Restores YouTube's classic embedded player UI, fixes direct top-frame `/embed/*` playback, and recovers embed-restricted videos on `youtube.com/embed/*` and `youtube-nocookie.com/embed/*`. Available as both a **Manifest V3 extension** and a **uBlock Origin (MV2) filter list + scriptlet**.
+Restores YouTube's classic embedded player UI, fixes direct top-frame `/embed/*` playback, and recovers embed-restricted videos on `youtube.com/embed/*` and `youtube-nocookie.com/embed/*`. Available as a **Manifest V3 extension**, a **uBlock Origin (MV2) filter list + scriptlet**, and a **standalone Userscript**.
 
 ## Features
 
@@ -42,6 +42,16 @@ Scoped strictly to `www.youtube.com` and `www.youtube-nocookie.com` with no back
 
 > **Note:** Custom `userResourcesLocation` scriptlets require **uBlock Origin (MV2)** (not uBO Lite). Because uBO cannot inject a custom `Referer` header on top-frame `/embed/*` navigations, **Error 153** recovers on Play instead of pre-loading the video title.
 
+## Install — Userscript (Tampermonkey / Violentmonkey)
+
+Install directly from the raw URL:
+
+```text
+https://raw.githubusercontent.com/Dabrogost/TubeFrame/main/userscript/tubeframe.user.js
+```
+
+Self-contained (`@grant none`), zero external rules required.
+
 ## Ad-Blocker Notes
 
 Standard ad-blockers work out of the box. If you use aggressive custom lists, keep `jnn-pa.googleapis.com` and `www.google.com/js/th/*.js` allowed so YouTube's BotGuard integrity tokens continue to work.
@@ -53,6 +63,7 @@ TubeFrame/
 ├── assets/icon.svg              # Vector logo master
 ├── extension/                   # MV3 extension (manifest, icons, DNR rules, embed-hook)
 ├── ubo/                         # uBlock Origin filter list & custom scriptlet
+├── userscript/                  # Standalone Userscript (Tampermonkey / Violentmonkey)
 └── tests/                       # Zero-dependency Node test suites
 ```
 
