@@ -191,9 +191,29 @@ tubeframe.js text/javascript
     }
     return out.join('&');
   }
+  function isPlayerAlreadyBooted() {
+    try {
+      if (typeof document.readyState === 'string' && document.readyState !== 'loading') {
+        return true;
+      }
+      if (typeof document.getElementById === 'function' && document.getElementById('movie_player')) {
+        return true;
+      }
+      if (
+        typeof document.querySelector === 'function' &&
+        document.querySelector('.html5-video-player, #player-controls.ytPlayerControlsContainerHost')
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore DOM query errors in restricted environments.
+    }
+    return false;
+  }
   function patchWebPlayerContextConfigs(configs) {
     const wpcc = configs?.WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
     if (!wpcc || typeof wpcc !== 'object') return;
+    if (!bundleSwapped && isPlayerAlreadyBooted()) return;
     let changed = false;
     if (typeof wpcc.jsUrl === 'string') {
       const nextJsUrl = wpcc.jsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);

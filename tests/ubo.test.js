@@ -39,7 +39,15 @@ function uboPatternToRegExp(filterLine) {
   return new RegExp(anchored ? `^https?://(?:[^/]+\\.)?${escaped}` : escaped);
 }
 
-function createHarness({ href, pathname, initialLinks = [] }) {
+function createHarness({
+  href,
+  pathname,
+  initialLinks = [],
+  preExistingYtcfg = null,
+  readyState = 'loading',
+  moviePlayerPresent = false,
+  querySelectorMatch = false
+}) {
   const calls = [];
   const appended = [];
   const inserted = [];
@@ -89,6 +97,7 @@ function createHarness({ href, pathname, initialLinks = [] }) {
 
   const mockDocument = {
     documentElement: {},
+    readyState,
     get adoptedStyleSheets() {
       return adopted;
     },
@@ -96,6 +105,12 @@ function createHarness({ href, pathname, initialLinks = [] }) {
       adopted = value;
     },
     addEventListener() {},
+    getElementById(id) {
+      return id === 'movie_player' && moviePlayerPresent ? { id: 'movie_player' } : null;
+    },
+    querySelector(selector) {
+      return querySelectorMatch && selector.includes('html5-video-player') ? { matched: true } : null;
+    },
     querySelectorAll(selector) {
       return selector === 'link' ? initialLinks : [];
     }
@@ -107,6 +122,10 @@ function createHarness({ href, pathname, initialLinks = [] }) {
       winListeners.set(type, cb);
     }
   };
+
+  if (preExistingYtcfg) {
+    mockWindow.ytcfg = preExistingYtcfg;
+  }
 
   const context = {
     window: mockWindow,
@@ -500,4 +519,47 @@ test('scriptlet repairs malformed /embed/<id>&... URLs and rewrites cross-origin
   });
   assert.equal((await rcRes.json()).playabilityStatus.status, 'CONTENT_CHECK_REQUIRED');
   assert.equal(rcCalls.length, 1);
+
+  // Verify late injection after player boot leaves ytcfg, UI, links, scripts, and writeEmbed untouched
+  for (const tc of [
+    { label: 'readyState interactive', readyState: 'interactive' },
+    { label: 'movie_player in DOM while loading', readyState: 'loading', moviePlayerPresent: true },
+    { label: 'modern controls in DOM while loading', readyState: 'loading', querySelectorMatch: true }
+  ]) {
+    const lateLink = makeLink({ name: 'embed-ui', href: '/s/other/styles.css' });
+    const preExisting = makeYtcfg();
+    preExisting.data_ = {
+      WEB_PLAYER_CONTEXT_CONFIGS: {
+        WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER: {
+          embedsEnableEmc3ds: true,
+          disableOrganicUi: true,
+          jsUrl: '/s/player/e03ac44d/player_embed_es6.vflset/en_US/base.js',
+          serializedExperimentFlags: 'keep=1&delhi_modern_web_player=true'
+        }
+      }
+    };
+    const late = createHarness({
+      href: 'https://www.youtube.com/embed/jNQXAC9IVRw',
+      pathname: '/embed/jNQXAC9IVRw',
+      preExistingYtcfg: preExisting,
+      initialLinks: [lateLink],
+      readyState: tc.readyState,
+      moviePlayerPresent: tc.moviePlayerPresent,
+      querySelectorMatch: tc.querySelectorMatch
+    });
+    const lWpcc = late.mockWindow.ytcfg.get('WEB_PLAYER_CONTEXT_CONFIGS').WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
+    assert.equal(lWpcc.jsUrl, '/s/player/e03ac44d/player_embed_es6.vflset/en_US/base.js', tc.label);
+    assert.equal(lWpcc.embedsEnableEmc3ds, true, tc.label);
+    assert.equal(lWpcc.disableOrganicUi, true, tc.label);
+    assert.equal(lWpcc.serializedExperimentFlags, 'keep=1&delhi_modern_web_player=true', tc.label);
+    assert.equal(late.getAdopted().length, 0, tc.label);
+    assert.equal(lateLink.disabled, false, tc.label);
+    assert.equal(lateLink.isRemoved(), false, tc.label);
+    assert.equal(late.MockNode.prototype.appendChild, late.origAppendChild, tc.label);
+    const fn = () => 'running-modern';
+    late.mockWindow.yt = { player: { Application: { create: fn, createAlternate: fn } } };
+    late.mockWindow.writeEmbed = () => 'ok';
+    late.mockWindow.writeEmbed();
+    assert.equal(late.mockWindow.yt.player.Application.create, fn, tc.label);
+  }
 });
