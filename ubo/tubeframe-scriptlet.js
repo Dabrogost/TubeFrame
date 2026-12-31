@@ -1,29 +1,23 @@
-/// tubeframe.js
-/// alias tf-embed.js
-// Copyright (C) 2026 Dabrogost
-// SPDX-License-Identifier: GPL-3.0-or-later
-(() => {
+! TubeFrame — standalone uBlock Origin / Chroma scriptlet resource.
+! Copyright (C) 2026 Dabrogost
+! SPDX-License-Identifier: GPL-3.0-or-later
+tubeframe.js text/javascript
+(function () {
   'use strict';
-
   if (!location.pathname.startsWith('/embed/')) return;
-
   const HOOK_GUARD = Symbol('tubeframe_installed');
   const YTCFG_GUARD = Symbol('tubeframe_ytcfg_wrapped');
-
   if (window[HOOK_GUARD]) return;
   window[HOOK_GUARD] = true;
-
   const EMBED_BUNDLE_RE = /\/player_embed_es6(?:_tcl)?\.vflset\//;
   const CLASSIC_BUNDLE_SEG = '/player_es6.vflset/';
   const MINIMAL_FLAG_OVERRIDES = Object.freeze({
     delhi_modern_web_player: 'false',
     delhi_modern_web_player_icons: 'false'
   });
-
   const restrictedVideoIds = new Set();
   const rawPathId = location.pathname.match(/^\/embed\/([^/?#]+)/)?.[1] || '';
   const currentVideoId = rawPathId === 'videoseries' ? '' : rawPathId;
-
   // Defense-in-depth hide for the EMC3DS overlay container (Trusted Types safe).
   function injectOverlayHideStyle() {
     try {
@@ -37,7 +31,6 @@
       return false;
     }
   }
-
   if (!injectOverlayHideStyle() && typeof document.addEventListener === 'function') {
     document.addEventListener(
       'DOMContentLoaded',
@@ -47,7 +40,6 @@
       { once: true }
     );
   }
-
   function patchSerializedFlags(serialized) {
     const flags = new Map();
     for (const part of serialized.split('&')) {
@@ -68,14 +60,11 @@
     }
     return out.join('&');
   }
-
   function patchWebPlayerContextConfigs(configs) {
     const wpcc = configs?.WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
     if (!wpcc || typeof wpcc !== 'object') return;
-
     wpcc.embedsEnableEmc3ds = false;
     wpcc.disableOrganicUi = false;
-
     if (typeof wpcc.jsUrl === 'string') {
       wpcc.jsUrl = wpcc.jsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
     }
@@ -90,33 +79,26 @@
       wpcc.serializedExperimentFlags = patchSerializedFlags(wpcc.serializedExperimentFlags);
     }
   }
-
   function patchPlayerVars(playerVars, fallbackVideoId) {
     if (!playerVars || typeof playerVars !== 'object') return;
-
     const rawVid = playerVars.video_id || fallbackVideoId || currentVideoId;
     const vid = rawVid === 'videoseries' ? '' : rawVid;
     if (typeof playerVars.embedded_player_response !== 'string') return;
-
     let epr;
     try {
       epr = JSON.parse(playerVars.embedded_player_response);
     } catch {
       return;
     }
-
     const status = epr?.previewPlayabilityStatus?.status;
     if (status !== 'UNPLAYABLE' && status !== 'ERROR') return;
-
     if (vid) {
       restrictedVideoIds.add(vid);
     }
-
     epr.previewPlayabilityStatus = {
       status: 'OK',
       playableInEmbed: true
     };
-
     if (!epr.embedPreview && vid) {
       epr.embedPreview = {
         thumbnailPreviewRenderer: {
@@ -132,10 +114,8 @@
         }
       };
     }
-
     playerVars.embedded_player_response = JSON.stringify(epr);
   }
-
   function patchConfigObject(obj) {
     if (!obj || typeof obj !== 'object') return;
     if ('WEB_PLAYER_CONTEXT_CONFIGS' in obj) {
@@ -145,11 +125,9 @@
       patchPlayerVars(obj.PLAYER_VARS, obj.VIDEO_ID);
     }
   }
-
   function wrapYtcfg(obj) {
     if (!obj || typeof obj !== 'object' || obj[YTCFG_GUARD]) return obj;
     obj[YTCFG_GUARD] = true;
-
     const patchExisting = () => {
       try {
         if (obj.data_ && typeof obj.data_ === 'object') {
@@ -165,7 +143,6 @@
         // Leave existing config untouched if inaccessible.
       }
     };
-
     const hookSet = (fn) => {
       if (typeof fn !== 'function' || fn[YTCFG_GUARD]) return fn;
       const wrapped = function (...args) {
@@ -189,15 +166,12 @@
       wrapped[YTCFG_GUARD] = true;
       return wrapped;
     };
-
     if (typeof obj.set === 'function') {
       obj.set = hookSet(obj.set);
     }
-
     patchExisting();
     return obj;
   }
-
   let ytcfgRef = window.ytcfg ? wrapYtcfg(window.ytcfg) : undefined;
   if (!ytcfgRef) {
     try {
@@ -215,11 +189,9 @@
       // Property may already be non-configurable in unusual environments.
     }
   }
-
   // Gzip-aware window.fetch hook for /youtubei/v1/player restricted-video recovery.
   const nativeFetch = window.fetch;
   if (typeof nativeFetch !== 'function') return;
-
   function isPlayerApiUrl(rawUrl) {
     try {
       const parsed = new URL(rawUrl, location.href);
@@ -228,11 +200,9 @@
       return false;
     }
   }
-
   function isRequestInstance(value) {
     return typeof Request === 'function' && value instanceof Request;
   }
-
   async function readBodyAsBytes(body, requestObj) {
     if (body == null) {
       if (requestObj) {
@@ -256,13 +226,11 @@
     }
     return null;
   }
-
   async function decodeJsonBody(bytes, contentEncoding) {
     if (!bytes || bytes.byteLength === 0) return null;
     const isGzip =
       (typeof contentEncoding === 'string' && contentEncoding.toLowerCase().includes('gzip')) ||
       (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b);
-
     let text;
     if (isGzip) {
       const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
@@ -272,12 +240,10 @@
     }
     return JSON.parse(text);
   }
-
   function buildWatchCompatibleRequest(origInput, origInit, payload) {
     const isReq = isRequestInstance(origInput);
     const url = isReq ? origInput.url : String(origInput);
     const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(payload.videoId)}`;
-
     const watchPayload = {
       ...payload,
       contentCheckOk: true,
@@ -295,9 +261,7 @@
       delete nextContext.thirdParty;
       watchPayload.context = nextContext;
     }
-
     delete watchPayload.serializedThirdPartyEmbedConfig;
-
     if (
       payload.playbackContext &&
       typeof payload.playbackContext === 'object' &&
@@ -315,19 +279,16 @@
         contentPlaybackContext: nextContentCtx
       };
     }
-
     const baseHeaders = origInit?.headers ?? (isReq ? origInput.headers : undefined);
     const headers = new Headers(baseHeaders);
     headers.set('X-YouTube-Client-Name', '1');
     headers.delete('Content-Encoding');
     headers.set('Content-Type', 'application/json');
-
     const init = {
       method: 'POST',
       headers,
       body: JSON.stringify(watchPayload)
     };
-
     const preservedKeys = [
       'credentials',
       'mode',
@@ -344,19 +305,15 @@
         init[key] = value;
       }
     }
-
     return { url, init };
   }
-
   window.fetch = async function patchedFetch(input, init) {
     const isReq = isRequestInstance(input);
     const url = isReq ? input.url : String(input);
     const method = (init?.method || (isReq ? input.method : 'GET')).toUpperCase();
-
     if (method !== 'POST' || !isPlayerApiUrl(url)) {
       return nativeFetch.call(this, input, init);
     }
-
     let payload = null;
     try {
       const headers = new Headers(init?.headers ?? (isReq ? input.headers : undefined));
@@ -365,16 +322,13 @@
     } catch {
       return nativeFetch.call(this, input, init);
     }
-
     if (!payload || typeof payload !== 'object' || typeof payload.videoId !== 'string') {
       return nativeFetch.call(this, input, init);
     }
-
     if (restrictedVideoIds.has(payload.videoId)) {
       const watchReq = buildWatchCompatibleRequest(input, init, payload);
       return nativeFetch.call(this, watchReq.url, watchReq.init);
     }
-
     const response = await nativeFetch.call(this, input, init);
     try {
       const data = await response.clone().json();

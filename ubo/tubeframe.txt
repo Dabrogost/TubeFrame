@@ -18,4 +18,4 @@
 youtube.com,youtube-nocookie.com###player-controls.ytPlayerControlsContainerHost
 
 ! Inject TubeFrame embed hook scriptlet (requires ubo/tubeframe-scriptlet.js via userResourcesLocation)
-youtube.com,youtube-nocookie.com##+js(tubeframe.js)
+youtube.com,youtube-nocookie.com##+js(tubeframe)

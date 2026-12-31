@@ -10,6 +10,23 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILTER_LIST = fs.readFileSync(path.join(ROOT, 'ubo', 'tubeframe.txt'), 'utf8');
 const SCRIPTLET_SOURCE = fs.readFileSync(path.join(ROOT, 'ubo', 'tubeframe-scriptlet.js'), 'utf8');
 
+function extractScriptletBody(text) {
+  const normalized = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  const lines = normalized.split('\n');
+  const headerRe = /^([a-z0-9][a-z0-9._-]{0,127})\s+((?:application|text)\/(?:x-)?(?:javascript|ecmascript))$/i;
+  let i = 0;
+  while (i < lines.length && lines[i].startsWith('!')) i++;
+  assert.ok(i < lines.length && headerRe.test(lines[i]), 'Expected uBO/Chroma resource header line after ! comments');
+  return {
+    lines,
+    headerIndex: i,
+    header: lines[i],
+    body: lines.slice(i + 1).join('\n')
+  };
+}
+
+const SCRIPTLET_BODY = extractScriptletBody(SCRIPTLET_SOURCE).body;
+
 function uboPatternToRegExp(filterLine) {
   const [rawPattern] = filterLine.split('$');
   let pattern = rawPattern;
@@ -78,7 +95,7 @@ function createHarness({ href, pathname }) {
   };
 
   vm.createContext(context);
-  vm.runInContext(SCRIPTLET_SOURCE, context);
+  vm.runInContext(SCRIPTLET_BODY, context);
 
   return {
     mockWindow,
@@ -104,10 +121,16 @@ function makeYtcfg() {
   };
 }
 
-test('ubo/tubeframe-scriptlet.js declares uBO resource header and alias', () => {
-  const lines = SCRIPTLET_SOURCE.split(/\r?\n/);
-  assert.equal(lines[0], '/// tubeframe.js');
-  assert.equal(lines[1], '/// alias tf-embed.js');
+test('ubo/tubeframe-scriptlet.js uses valid uBO/Chroma resource header with zero blank lines', () => {
+  const { lines, headerIndex, header, body } = extractScriptletBody(SCRIPTLET_SOURCE);
+  assert.ok(headerIndex > 0, 'Expected ! comment lines before resource header');
+  assert.equal(header, 'tubeframe.js text/javascript');
+  assert.equal(
+    lines.some((line) => line.trim() === ''),
+    false,
+    'uBO resourcesFromString stops at blank lines; resource file must have zero internal blank lines'
+  );
+  assert.doesNotThrow(() => new vm.Script(body), 'Extracted scriptlet body must compile as valid JavaScript');
 });
 
 test('ubo/tubeframe.txt includes all 8 active rules and matches real capture URLs', () => {
@@ -117,7 +140,7 @@ test('ubo/tubeframe.txt includes all 8 active rules and matches real capture URL
 
   assert.equal(activeLines.length, 8);
   assert.ok(activeLines.includes('youtube.com,youtube-nocookie.com###player-controls.ytPlayerControlsContainerHost'));
-  assert.ok(activeLines.includes('youtube.com,youtube-nocookie.com##+js(tubeframe.js)'));
+  assert.ok(activeLines.includes('youtube.com,youtube-nocookie.com##+js(tubeframe)'));
 
   const noopLines = activeLines.filter((l) => l.includes('$script,redirect=noopjs'));
   const exmLines = activeLines.filter((l) => l.includes('/exm=$script'));

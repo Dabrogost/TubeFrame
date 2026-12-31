@@ -35,7 +35,7 @@ Scoped strictly to `www.youtube.com` and `www.youtube-nocookie.com` with no back
    ||youtube.com/s/_/ytembeds/_/ss/$stylesheet
    ||youtube-nocookie.com/s/_/ytembeds/_/ss/$stylesheet
    youtube.com,youtube-nocookie.com###player-controls.ytPlayerControlsContainerHost
-   youtube.com,youtube-nocookie.com##+js(tubeframe.js)
+   youtube.com,youtube-nocookie.com##+js(tubeframe)
    ```
 
    *(Or import `https://raw.githubusercontent.com/Dabrogost/TubeFrame/main/ubo/tubeframe.txt` under **Filter lists** with **Allow custom filters requiring trust** enabled.)*
