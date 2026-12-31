@@ -1,6 +1,6 @@
 {
   "name": "tubeframe",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Clean-room MV3 extension restoring classic YouTube embed UI, top-frame playback, and restricted-video recovery.",
   "private": true,
   "type": "module",
