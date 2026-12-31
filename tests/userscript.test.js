@@ -501,3 +501,115 @@ test('defeats AdGuard JSON.stringify proxy and strips clientScreen=CHANNEL and p
   assert.equal(sent.playbackContext.params, undefined);
   assert.equal(sent.serviceIntegrityDimensions.poToken, 'LIVE_PO_TOKEN==');
 });
+
+test('userscript repairs malformed /embed/<id>&... URLs, rewrites resolve_url, and retries ERROR/CONTENT_CHECK_REQUIRED', async () => {
+  let replaced = null;
+  const origFetch = async () => new Response('{}');
+  const malformedWindow = { fetch: origFetch, addEventListener() {} };
+  const malformedCtx = {
+    window: malformedWindow,
+    document: { documentElement: {}, adoptedStyleSheets: [], addEventListener() {}, querySelectorAll: () => [] },
+    location: {
+      href: 'https://www.youtube.com/embed/_TACvHnbng8&t=12',
+      pathname: '/embed/_TACvHnbng8&t=12',
+      search: '?autoplay=1',
+      hash: '#h',
+      replace(u) {
+        replaced = u;
+      }
+    },
+    Node: class {},
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    CSSStyleSheet: class {
+      replaceSync() {}
+    },
+    URL,
+    Headers,
+    Request,
+    Response,
+    Blob,
+    TextEncoder,
+    TextDecoder,
+    DecompressionStream,
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    Object,
+    Symbol,
+    JSON,
+    encodeURIComponent
+  };
+  vm.createContext(malformedCtx);
+  vm.runInContext(USERSCRIPT_SOURCE, malformedCtx);
+  assert.equal(replaced, '/embed/_TACvHnbng8?t=12&autoplay=1#h');
+  assert.equal(malformedWindow.fetch, origFetch);
+
+  const { mockWindow, calls } = createHarness({
+    href: 'https://www.youtube-nocookie.com/embed/HTYEDki1He0',
+    pathname: '/embed/HTYEDki1He0'
+  });
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false', {
+    method: 'POST',
+    body: '{}'
+  });
+  assert.equal(calls[0].url, 'https://www.youtube-nocookie.com/youtubei/v1/navigation/resolve_url?prettyPrint=false');
+
+  for (const status of ['ERROR', 'CONTENT_CHECK_REQUIRED']) {
+    let attempt = 0;
+    const rCalls = [];
+    const rWin = {
+      fetch: async (input, init) => {
+        attempt++;
+        rCalls.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+        return new Response(
+          JSON.stringify({ playabilityStatus: { status: attempt === 1 ? status : 'OK' } }),
+          { status: 200 }
+        );
+      },
+      addEventListener() {}
+    };
+    const rCtx = {
+      window: rWin,
+      document: { documentElement: {}, adoptedStyleSheets: [], addEventListener() {}, querySelectorAll: () => [] },
+      location: { href: 'https://www.youtube.com/embed/RTEST123456', pathname: '/embed/RTEST123456' },
+      Node: class {},
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      CSSStyleSheet: class {
+        replaceSync() {}
+      },
+      URL,
+      Headers,
+      Request,
+      Response,
+      Blob,
+      TextEncoder,
+      TextDecoder,
+      DecompressionStream,
+      Uint8Array,
+      ArrayBuffer,
+      Map,
+      Set,
+      Object,
+      Symbol,
+      JSON,
+      encodeURIComponent
+    };
+    vm.createContext(rCtx);
+    vm.runInContext(USERSCRIPT_SOURCE, rCtx);
+    const res = await rWin.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ videoId: 'RTEST123456', context: { client: { clientName: 'WEB_EMBEDDED_PLAYER' } } })
+    });
+    assert.equal((await res.json()).playabilityStatus.status, 'OK');
+    assert.equal(rCalls.length, 2);
+    assert.equal(rCalls[1].headers['x-youtube-client-name'], '1');
+  }
+});

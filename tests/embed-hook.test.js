@@ -474,3 +474,132 @@ test('defeats AdGuard JSON.stringify proxy and strips clientScreen=CHANNEL and p
   assert.equal(sent.playbackContext.params, undefined);
   assert.equal(sent.serviceIntegrityDimensions.poToken, 'LIVE_PO_TOKEN==');
 });
+
+test('retries reactively on ERROR and CONTENT_CHECK_REQUIRED and clears CONTENT_CHECK_REQUIRED preview', async () => {
+  for (const status of ['ERROR', 'CONTENT_CHECK_REQUIRED']) {
+    const h = createHarness();
+    let attempt = 0;
+    h.setNextResponseFactory(() => {
+      attempt++;
+      return new Response(
+        JSON.stringify({ playabilityStatus: { status: attempt === 1 ? status : 'OK' } }),
+        { status: 200 }
+      );
+    });
+
+    const res = await h.mockWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoId: `VID_${status}`,
+        serviceIntegrityDimensions: { poToken: 'LIVE_PO_TOKEN==' },
+        context: { client: { clientName: 'WEB_EMBEDDED_PLAYER' } },
+        playbackContext: { contentPlaybackContext: { signatureTimestamp: 20802 } }
+      })
+    });
+    assert.equal((await res.json()).playabilityStatus.status, 'OK');
+    assert.equal(h.calls.length, 2, `Expected single retry for ${status}`);
+    assert.equal(h.calls[1].headers['x-youtube-client-name'], '1');
+  }
+
+  const preview = createHarness();
+  preview.mockWindow.ytcfg = makeYtcfg();
+  preview.mockWindow.ytcfg.set({
+    VIDEO_ID: 'CONTENTWARN',
+    PLAYER_VARS: {
+      video_id: 'CONTENTWARN',
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'CONTENT_CHECK_REQUIRED', reason: 'Content warning' }
+      })
+    }
+  });
+  const epr = JSON.parse(preview.mockWindow.ytcfg.get('PLAYER_VARS').embedded_player_response);
+  assert.deepEqual(epr.previewPlayabilityStatus, { status: 'OK', playableInEmbed: true });
+});
+
+test('auto-repairs malformed /embed/<id>&... URLs via location.replace and skips hooks', () => {
+  const cases = [
+    { pathname: '/embed/_TACvHnbng8&t', search: '', hash: '', expected: '/embed/_TACvHnbng8?t' },
+    {
+      pathname: '/embed/_TACvHnbng8&t=30',
+      search: '?autoplay=1',
+      hash: '#top',
+      expected: '/embed/_TACvHnbng8?t=30&autoplay=1#top'
+    }
+  ];
+
+  for (const tc of cases) {
+    let replaced = null;
+    const origFetch = async () => new Response('{}');
+    const mockWindow = { fetch: origFetch };
+    const mockDocument = { adoptedStyleSheets: [], addEventListener() {} };
+    const context = {
+      window: mockWindow,
+      document: mockDocument,
+      location: {
+        href: `https://www.youtube.com${tc.pathname}${tc.search}${tc.hash}`,
+        pathname: tc.pathname,
+        search: tc.search,
+        hash: tc.hash,
+        replace(url) {
+          replaced = url;
+        }
+      },
+      CSSStyleSheet: class {
+        replaceSync() {}
+      },
+      URL,
+      Headers,
+      Request,
+      Response,
+      Blob,
+      TextEncoder,
+      TextDecoder,
+      DecompressionStream,
+      Uint8Array,
+      ArrayBuffer,
+      Map,
+      Set,
+      Object,
+      Symbol,
+      JSON,
+      encodeURIComponent
+    };
+    vm.createContext(context);
+    vm.runInContext(HOOK_SOURCE, context);
+    assert.equal(replaced, tc.expected);
+    assert.equal(mockWindow.fetch, origFetch);
+  }
+});
+
+test('rewrites cross-origin resolve_url to same-origin on youtube-nocookie.com', async () => {
+  const { mockWindow, calls } = createHarness({
+    href: 'https://www.youtube-nocookie.com/embed/HTYEDki1He0',
+    pathname: '/embed/HTYEDki1He0'
+  });
+
+  // String URL call
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'https://www.youtube.com/watch?v=HTYEDki1He0' })
+  });
+  assert.equal(calls[0].url, 'https://www.youtube-nocookie.com/youtubei/v1/navigation/resolve_url?prettyPrint=false');
+
+  // Request instance call
+  const req = new Request('https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'https://www.youtube.com/watch?v=HTYEDki1He0' })
+  });
+  await mockWindow.fetch(req);
+  assert.equal(calls[1].url, 'https://www.youtube-nocookie.com/youtubei/v1/navigation/resolve_url?prettyPrint=false');
+  assert.ok(calls[1].bodyRaw instanceof ArrayBuffer);
+
+  // Same-origin call passes through unchanged
+  await mockWindow.fetch('https://www.youtube-nocookie.com/youtubei/v1/navigation/resolve_url?prettyPrint=false', {
+    method: 'POST',
+    body: '{}'
+  });
+  assert.equal(calls[2].url, 'https://www.youtube-nocookie.com/youtubei/v1/navigation/resolve_url?prettyPrint=false');
+});

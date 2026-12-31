@@ -9,8 +9,19 @@ tubeframe.js text/javascript
   const YTCFG_GUARD = Symbol('tubeframe_ytcfg_wrapped');
   if (window[HOOK_GUARD]) return;
   window[HOOK_GUARD] = true;
+  const malformedMatch = location.pathname.match(/^\/embed\/([A-Za-z0-9_-]{11})&(.*)$/);
+  if (malformedMatch) {
+    const extra = malformedMatch[2];
+    const existing = location.search ? location.search.slice(1) : '';
+    const merged = [extra, existing].filter(Boolean).join('&');
+    if (typeof location.replace === 'function') {
+      location.replace(`/embed/${malformedMatch[1]}${merged ? `?${merged}` : ''}${location.hash || ''}`);
+    }
+    return;
+  }
   const EMBED_BUNDLE_RE = /\/player_embed_es6(?:_tcl)?\.vflset\//;
   const CLASSIC_BUNDLE_SEG = '/player_es6.vflset/';
+  const RECOVERABLE_STATUSES = new Set(['UNPLAYABLE', 'ERROR', 'CONTENT_CHECK_REQUIRED']);
   const MINIMAL_FLAG_OVERRIDES = Object.freeze({
     delhi_modern_web_player: 'false',
     delhi_modern_web_player_icons: 'false'
@@ -91,7 +102,7 @@ tubeframe.js text/javascript
       return;
     }
     const status = epr?.previewPlayabilityStatus?.status;
-    if (status !== 'UNPLAYABLE' && status !== 'ERROR') return;
+    if (!RECOVERABLE_STATUSES.has(status)) return;
     if (vid) {
       restrictedVideoIds.add(vid);
     }
@@ -192,6 +203,22 @@ tubeframe.js text/javascript
   // Gzip-aware window.fetch hook for /youtubei/v1/player restricted-video recovery.
   const nativeFetch = window.fetch;
   if (typeof nativeFetch !== 'function') return;
+  function rewriteCrossOriginResolveUrl(rawUrl) {
+    try {
+      const pageOrigin = new URL(location.href).origin;
+      const parsed = new URL(rawUrl, location.href);
+      if (
+        parsed.pathname === '/youtubei/v1/navigation/resolve_url' &&
+        parsed.origin !== pageOrigin &&
+        (parsed.hostname === 'www.youtube.com' || parsed.hostname === 'www.youtube-nocookie.com')
+      ) {
+        return `${pageOrigin}${parsed.pathname}${parsed.search}`;
+      }
+    } catch {
+      // Leave URL unchanged if unparseable.
+    }
+    return null;
+  }
   function isPlayerApiUrl(rawUrl) {
     try {
       const parsed = new URL(rawUrl, location.href);
@@ -327,6 +354,34 @@ tubeframe.js text/javascript
     const isReq = isRequestInstance(input);
     const url = isReq ? input.url : String(input);
     const method = (init?.method || (isReq ? input.method : 'GET')).toUpperCase();
+    const sameOriginResolveUrl = rewriteCrossOriginResolveUrl(url);
+    if (sameOriginResolveUrl) {
+      if (isReq) {
+        const nextInit = { ...(init || {}) };
+        const preserved = [
+          'method',
+          'headers',
+          'credentials',
+          'mode',
+          'cache',
+          'redirect',
+          'referrerPolicy',
+          'integrity',
+          'keepalive',
+          'signal'
+        ];
+        for (const key of preserved) {
+          if (!(key in nextInit) && input[key] !== undefined) {
+            nextInit[key] = input[key];
+          }
+        }
+        if (!('body' in nextInit) && method !== 'GET' && method !== 'HEAD') {
+          nextInit.body = await input.clone().arrayBuffer();
+        }
+        return nativeFetch.call(this, sameOriginResolveUrl, nextInit);
+      }
+      return nativeFetch.call(this, sameOriginResolveUrl, init);
+    }
     if (method !== 'POST' || !isPlayerApiUrl(url)) {
       return nativeFetch.call(this, input, init);
     }
@@ -348,7 +403,7 @@ tubeframe.js text/javascript
     const response = await nativeFetch.call(this, input, init);
     try {
       const data = await response.clone().json();
-      if (data?.playabilityStatus?.status === 'UNPLAYABLE') {
+      if (RECOVERABLE_STATUSES.has(data?.playabilityStatus?.status)) {
         restrictedVideoIds.add(payload.videoId);
         const watchReq = buildWatchCompatibleRequest(input, init, payload);
         return await nativeFetch.call(this, watchReq.url, watchReq.init);

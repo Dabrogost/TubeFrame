@@ -313,3 +313,103 @@ test('scriptlet recovers top-frame Error 153 on /embed/jNQXAC9IVRw and guards /e
   });
   assert.equal(playlist.calls[0].headers['x-youtube-client-name'], '56');
 });
+
+test('scriptlet repairs malformed /embed/<id>&... URLs and rewrites cross-origin resolve_url', async () => {
+  let replaced = null;
+  const origFetch = async () => new Response('{}');
+  const malformedWindow = { fetch: origFetch };
+  const malformedCtx = {
+    window: malformedWindow,
+    document: { adoptedStyleSheets: [], addEventListener() {} },
+    location: {
+      href: 'https://www.youtube.com/embed/_TACvHnbng8&t',
+      pathname: '/embed/_TACvHnbng8&t',
+      search: '',
+      hash: '',
+      replace(u) {
+        replaced = u;
+      }
+    },
+    CSSStyleSheet: class {
+      replaceSync() {}
+    },
+    URL,
+    Headers,
+    Request,
+    Response,
+    Blob,
+    TextEncoder,
+    TextDecoder,
+    DecompressionStream,
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    Object,
+    Symbol,
+    JSON,
+    encodeURIComponent
+  };
+  vm.createContext(malformedCtx);
+  vm.runInContext(SCRIPTLET_BODY, malformedCtx);
+  assert.equal(replaced, '/embed/_TACvHnbng8?t');
+  assert.equal(malformedWindow.fetch, origFetch);
+
+  const { mockWindow, calls } = createHarness({
+    href: 'https://www.youtube-nocookie.com/embed/HTYEDki1He0',
+    pathname: '/embed/HTYEDki1He0'
+  });
+  await mockWindow.fetch('https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false', {
+    method: 'POST',
+    body: '{}'
+  });
+  assert.equal(calls[0].url, 'https://www.youtube-nocookie.com/youtubei/v1/navigation/resolve_url?prettyPrint=false');
+
+  // Verify CONTENT_CHECK_REQUIRED reactive retry
+  let attempt = 0;
+  const rcCalls = [];
+  const rcWindow = {
+    fetch: async (input, init) => {
+      attempt++;
+      rcCalls.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+      return new Response(
+        JSON.stringify({ playabilityStatus: { status: attempt === 1 ? 'CONTENT_CHECK_REQUIRED' : 'OK' } }),
+        { status: 200 }
+      );
+    }
+  };
+  const rcCtx = {
+    window: rcWindow,
+    document: { adoptedStyleSheets: [], addEventListener() {} },
+    location: { href: 'https://www.youtube.com/embed/WARNVID1234', pathname: '/embed/WARNVID1234' },
+    CSSStyleSheet: class {
+      replaceSync() {}
+    },
+    URL,
+    Headers,
+    Request,
+    Response,
+    Blob,
+    TextEncoder,
+    TextDecoder,
+    DecompressionStream,
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    Object,
+    Symbol,
+    JSON,
+    encodeURIComponent
+  };
+  vm.createContext(rcCtx);
+  vm.runInContext(SCRIPTLET_BODY, rcCtx);
+  const rcRes = await rcWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ videoId: 'WARNVID1234', context: { client: { clientName: 'WEB_EMBEDDED_PLAYER' } } })
+  });
+  assert.equal((await rcRes.json()).playabilityStatus.status, 'OK');
+  assert.equal(rcCalls.length, 2);
+  assert.equal(rcCalls[1].headers['x-youtube-client-name'], '1');
+});
