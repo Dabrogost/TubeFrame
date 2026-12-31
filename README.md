@@ -48,7 +48,7 @@ TubeFrame/
 
 ## uBlock Origin (MV2) Setup
 
-1. In uBlock Origin **Settings**, check **I am an advanced user**, click the gear icon, and set `userResourcesLocation` to the hosted raw URL of `ubo/tubeframe-scriptlet.js` (note: uBO fetches unauthenticated URLs, so host it locally or make the repo public before pointing at GitHub raw).
+1. In uBlock Origin **Settings**, check **I am an advanced user**, click the gear icon, and set `userResourcesLocation` to the hosted raw URL of `ubo/tubeframe-scriptlet.js`.
 2. Open **My filters**, paste the contents of [ubo/tubeframe.txt](ubo/tubeframe.txt), and click **Apply changes**.
 3. The `player_embed_es6*.vflset/*/base.js$script,redirect=noopjs` rule lets `m=root,base.js` natively load the rewritten `player_es6.vflset` URL using YouTube's own Trusted Types policy and CSP nonce — zero wasted `player_embed_es6` download.
 
