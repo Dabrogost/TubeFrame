@@ -58,6 +58,7 @@ TubeFrame/
 
 ```bash
 npm test
+npm run package   # builds release/tubeframe-v<version>.zip + SHA256SUMS.txt
 ```
 
 ## License
