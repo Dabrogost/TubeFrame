@@ -67,7 +67,7 @@ test('extension/manifest.json satisfies MV3 requirements and references existing
 
 test('extension/rules/embed-rules.json has valid unique rules', () => {
   const rules = readJson(path.join(EXT_DIR, 'rules', 'embed-rules.json'));
-  assert.equal(rules.length, 4);
+  assert.equal(rules.length, 2);
 
   const seenIds = new Set();
   for (const rule of rules) {
@@ -77,6 +77,7 @@ test('extension/rules/embed-rules.json has valid unique rules', () => {
     assert.equal(typeof rule.condition?.regexFilter, 'string');
     assert.doesNotThrow(() => new RegExp(rule.condition.regexFilter));
     assert.ok(Array.isArray(rule.condition.resourceTypes) && rule.condition.resourceTypes.length > 0);
+    assert.equal(rule.condition.regexFilter.includes('ytembeds'), false, 'Must not unconditionally block ytembeds');
   }
 });
 
@@ -110,50 +111,9 @@ test('Rule 1 redirects embed player bundles to player_es6.vflset', () => {
   }
 });
 
-test('Rule 2 blocks lazy-loaded ytembeds /exm= chunks but preserves core m=root,base', () => {
+test('Rule 2 sets Referer to youtube-nocookie.com on main_frame /embed/* only', () => {
   const rules = readJson(path.join(EXT_DIR, 'rules', 'embed-rules.json'));
   const rule = rules.find((r) => r.id === 2);
-  assert.ok(rule);
-  assert.equal(rule.action.type, 'block');
-  assert.deepEqual(rule.condition.resourceTypes, ['script']);
-
-  const re = new RegExp(rule.condition.regexFilter);
-
-  const shouldBlock = [
-    'https://www.youtube.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.8shC5uQdh8w.2021.O/ck=ytembeds.base.qt4fzGrUa_0.L.W.O/am=AAAAAAABAMAB/d=1/exm=base,root/excm=base,root/ed=1/br=1/rs=AGKMywH4LPspX8J2pHZZtFqyFq1PQpGx0g/m=r78Drb',
-    'https://www.youtube.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.8shC5uQdh8w.2021.O/ck=ytembeds.base.qt4fzGrUa_0.L.W.O/am=AAAAAAABAMAB/d=1/exm=base,r78Drb,root/excm=base,root/ed=1/br=1/rs=AGKMywH4LPspX8J2pHZZtFqyFq1PQpGx0g/m=Nuilue',
-    'https://www.youtube-nocookie.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.8shC5uQdh8w.2021.O/ck=ytembeds.base.qt4fzGrUa_0.L.W.O/am=AAAAAAABAMAB/d=1/exm=base,r78Drb,root/excm=base,root/ed=1/br=1/rs=AGKMywH4LPspX8J2pHZZtFqyFq1PQpGx0g/m=n7eo2',
-    'https://www.youtube-nocookie.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.abc/d=1/exm=base,root/m=xYz999'
-  ];
-  for (const url of shouldBlock) {
-    assert.ok(re.test(url), `Expected Rule 2 to block: ${url}`);
-  }
-
-  const coreBootstrap =
-    'https://www.youtube.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.8shC5uQdh8w.2021.O/am=AAAAAAABAMAB/d=1/excm=base,root/br=1/rs=AGKMywGzZxc01ohyofVb93qvLrJA8YV40Q/m=root,base';
-  assert.equal(re.test(coreBootstrap), false, 'Core m=root,base bootstrapper must not be blocked');
-});
-
-test('Rule 3 blocks ytembeds CSS and preserves www-player.css', () => {
-  const rules = readJson(path.join(EXT_DIR, 'rules', 'embed-rules.json'));
-  const rule = rules.find((r) => r.id === 3);
-  assert.ok(rule);
-  assert.equal(rule.action.type, 'block');
-  assert.deepEqual(rule.condition.resourceTypes, ['stylesheet']);
-
-  const re = new RegExp(rule.condition.regexFilter);
-  assert.ok(
-    re.test(
-      'https://www.youtube.com/s/_/ytembeds/_/ss/k=ytembeds.base.qt4fzGrUa_0.L.W.O/am=AAAAAAABAMAB/d=1/br=1/rs=AGKMywHsN4eluPpKC9O8dGDoHGuDTmLqTw/m=root,base'
-    )
-  );
-  assert.ok(re.test('https://www.youtube-nocookie.com/s/_/ytembeds/_/ss/k=ytembeds.base/m=root,base'));
-  assert.equal(re.test('https://www.youtube.com/s/player/e03ac44d/www-player.css'), false);
-});
-
-test('Rule 4 sets Referer to youtube-nocookie.com on main_frame /embed/* only', () => {
-  const rules = readJson(path.join(EXT_DIR, 'rules', 'embed-rules.json'));
-  const rule = rules.find((r) => r.id === 4);
   assert.ok(rule);
   assert.equal(rule.action.type, 'modifyHeaders');
   assert.deepEqual(rule.condition.resourceTypes, ['main_frame']);

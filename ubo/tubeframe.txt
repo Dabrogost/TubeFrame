@@ -8,14 +8,6 @@
 ||youtube.com/s/player/*/player_embed_es6*.vflset/*/base.js$script,redirect=noopjs
 ||youtube-nocookie.com/s/player/*/player_embed_es6*.vflset/*/base.js$script,redirect=noopjs
 
-! Block lazy-loaded EMC3DS UI chunks (/exm=) and ytembeds CSS (keeps core excm=base,root/.../m=root,base intact)
-||youtube.com/s/_/ytembeds/_/js/*/exm=$script
-||youtube-nocookie.com/s/_/ytembeds/_/js/*/exm=$script
-||youtube.com/s/_/ytembeds/_/ss/$stylesheet
-||youtube-nocookie.com/s/_/ytembeds/_/ss/$stylesheet
-
-! Defense-in-depth hide for EMC3DS overlay container
-youtube.com,youtube-nocookie.com###player-controls.ytPlayerControlsContainerHost
-
 ! Inject TubeFrame embed hook scriptlet (requires ubo/tubeframe-scriptlet.js via userResourcesLocation)
+! New EMC3DS UI suppression is applied conditionally inside the scriptlet only after jsUrl swaps
 youtube.com,youtube-nocookie.com##+js(tubeframe)

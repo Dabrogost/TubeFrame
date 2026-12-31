@@ -39,15 +39,43 @@ function uboPatternToRegExp(filterLine) {
   return new RegExp(anchored ? `^https?://(?:[^/]+\\.)?${escaped}` : escaped);
 }
 
-function createHarness({ href, pathname }) {
+function createHarness({ href, pathname, initialLinks = [] }) {
   const calls = [];
+  const appended = [];
+  const inserted = [];
   let adopted = [];
+  let observerCb = null;
+  let observerDisconnected = false;
+  const winListeners = new Map();
 
   class MockCSSStyleSheet {
     replaceSync(text) {
       this.cssText = text;
     }
   }
+
+  class MockNode {}
+  MockNode.prototype.appendChild = function appendChild(node) {
+    appended.push(node);
+    return node;
+  };
+  MockNode.prototype.insertBefore = function insertBefore(node, ref) {
+    inserted.push({ node, ref });
+    return node;
+  };
+
+  class MockMutationObserver {
+    constructor(cb) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {
+      observerDisconnected = true;
+    }
+  }
+
+  const origAppendChild = MockNode.prototype.appendChild;
+  const origInsertBefore = MockNode.prototype.insertBefore;
 
   const originalFetch = async (input, init) => {
     const isReq = input instanceof Request;
@@ -60,21 +88,32 @@ function createHarness({ href, pathname }) {
   };
 
   const mockDocument = {
+    documentElement: {},
     get adoptedStyleSheets() {
       return adopted;
     },
     set adoptedStyleSheets(value) {
       adopted = value;
     },
-    addEventListener() {}
+    addEventListener() {},
+    querySelectorAll(selector) {
+      return selector === 'link' ? initialLinks : [];
+    }
   };
 
-  const mockWindow = { fetch: originalFetch };
+  const mockWindow = {
+    fetch: originalFetch,
+    addEventListener(type, cb) {
+      winListeners.set(type, cb);
+    }
+  };
 
   const context = {
     window: mockWindow,
     document: mockDocument,
     location: { href, pathname },
+    Node: MockNode,
+    MutationObserver: MockMutationObserver,
     CSSStyleSheet: MockCSSStyleSheet,
     URL,
     Headers,
@@ -99,9 +138,36 @@ function createHarness({ href, pathname }) {
 
   return {
     mockWindow,
+    MockNode,
+    origAppendChild,
+    origInsertBefore,
     originalFetch,
     calls,
-    getAdopted: () => adopted
+    appended,
+    inserted,
+    winListeners,
+    getAdopted: () => adopted,
+    triggerMutations: (mutations) => observerCb?.(mutations),
+    isObserverDisconnected: () => observerDisconnected
+  };
+}
+
+function makeLink({ name = null, href = '' }) {
+  let removed = false;
+  return {
+    nodeType: 1,
+    tagName: 'LINK',
+    href,
+    disabled: false,
+    getAttribute(attr) {
+      if (attr === 'name') return name;
+      if (attr === 'href') return href;
+      return null;
+    },
+    remove() {
+      removed = true;
+    },
+    isRemoved: () => removed
   };
 }
 
@@ -133,21 +199,21 @@ test('ubo/tubeframe-scriptlet.js uses valid uBO/Chroma resource header with zero
   assert.doesNotThrow(() => new vm.Script(body), 'Extracted scriptlet body must compile as valid JavaScript');
 });
 
-test('ubo/tubeframe.txt includes all 8 active rules and matches real capture URLs', () => {
+test('ubo/tubeframe.txt includes only the 3 safe active rules and matches real capture URLs', () => {
   const activeLines = FILTER_LIST.split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('!'));
 
-  assert.equal(activeLines.length, 8);
-  assert.ok(activeLines.includes('youtube.com,youtube-nocookie.com###player-controls.ytPlayerControlsContainerHost'));
+  assert.equal(activeLines.length, 3);
   assert.ok(activeLines.includes('youtube.com,youtube-nocookie.com##+js(tubeframe)'));
+  assert.equal(
+    activeLines.some((l) => l.includes('ytembeds') || l.includes('player-controls')),
+    false,
+    'Must not unconditionally block/hide EMC3DS UI in static filter rules'
+  );
 
   const noopLines = activeLines.filter((l) => l.includes('$script,redirect=noopjs'));
-  const exmLines = activeLines.filter((l) => l.includes('/exm=$script'));
-  const ssLines = activeLines.filter((l) => l.includes('/ss/$stylesheet'));
   assert.equal(noopLines.length, 2);
-  assert.equal(exmLines.length, 2);
-  assert.equal(ssLines.length, 2);
 
   const noopRes = noopLines.map(uboPatternToRegExp);
   const noopMatches = [
@@ -159,31 +225,6 @@ test('ubo/tubeframe.txt includes all 8 active rules and matches real capture URL
   }
   const classicUrl = 'https://www.youtube-nocookie.com/s/player/e03ac44d/player_es6.vflset/en_US/base.js';
   assert.equal(noopRes.some((re) => re.test(classicUrl)), false, 'Classic player_es6 must not be noop-redirected');
-
-  const exmRes = exmLines.map(uboPatternToRegExp);
-  const exmMatches = [
-    'https://www.youtube.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.8shC5uQdh8w.2021.O/ck=ytembeds.base.qt4fzGrUa_0.L.W.O/am=AAAAAAABAMAB/d=1/exm=base,root/excm=base,root/ed=1/br=1/rs=AGKMywH4LPspX8J2pHZZtFqyFq1PQpGx0g/m=r78Drb',
-    'https://www.youtube-nocookie.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.8shC5uQdh8w.2021.O/ck=ytembeds.base.qt4fzGrUa_0.L.W.O/am=AAAAAAABAMAB/d=1/exm=base,r78Drb,root/excm=base,root/ed=1/br=1/rs=AGKMywH4LPspX8J2pHZZtFqyFq1PQpGx0g/m=Nuilue'
-  ];
-  for (const url of exmMatches) {
-    assert.ok(exmRes.some((re) => re.test(url)), `Expected /exm= block for ${url}`);
-  }
-  const coreBootstrap =
-    'https://www.youtube.com/s/_/ytembeds/_/js/k=ytembeds.base.en_US.8shC5uQdh8w.2021.O/am=AAAAAAABAMAB/d=1/excm=base,root/br=1/rs=AGKMywGzZxc01ohyofVb93qvLrJA8YV40Q/m=root,base';
-  assert.equal(exmRes.some((re) => re.test(coreBootstrap)), false, 'Core m=root,base must not be blocked');
-
-  const ssRes = ssLines.map(uboPatternToRegExp);
-  assert.ok(
-    ssRes.some((re) =>
-      re.test(
-        'https://www.youtube.com/s/_/ytembeds/_/ss/k=ytembeds.base.qt4fzGrUa_0.L.W.O/am=AAAAAAABAMAB/d=1/br=1/rs=AGKMywHsN4eluPpKC9O8dGDoHGuDTmLqTw/m=root,base'
-      )
-    )
-  );
-  assert.equal(
-    ssRes.some((re) => re.test('https://www.youtube.com/s/player/e03ac44d/www-player.css')),
-    false
-  );
 });
 
 test('scriptlet is a complete no-op on non-/embed/ paths such as /watch', () => {
@@ -203,7 +244,7 @@ test('scriptlet recovers top-frame Error 153 on /embed/jNQXAC9IVRw and guards /e
     pathname: '/embed/jNQXAC9IVRw'
   });
 
-  assert.equal(getAdopted().length, 1);
+  assert.equal(getAdopted().length, 0);
 
   mockWindow.ytcfg = makeYtcfg();
   mockWindow.ytcfg.set({
@@ -227,6 +268,8 @@ test('scriptlet recovers top-frame Error 153 on /embed/jNQXAC9IVRw and guards /e
       })
     }
   });
+
+  assert.equal(getAdopted().length, 1);
 
   const wpcc = mockWindow.ytcfg.get('WEB_PLAYER_CONTEXT_CONFIGS').WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
   assert.equal(wpcc.embedsEnableEmc3ds, false);
@@ -278,8 +321,8 @@ test('scriptlet recovers top-frame Error 153 on /embed/jNQXAC9IVRw and guards /e
   assert.equal(calls.length, 1);
   assert.equal(calls[0].headers['x-youtube-client-name'], '1');
   const sent = JSON.parse(calls[0].bodyText);
-  assert.equal(sent.contentCheckOk, true);
-  assert.equal(sent.racyCheckOk, true);
+  assert.equal(sent.contentCheckOk, undefined);
+  assert.equal(sent.racyCheckOk, undefined);
   assert.equal(sent.context.client.clientName, 'WEB');
   assert.equal(sent.context.client.clientScreen, 'WATCH');
   assert.equal(sent.params, undefined);
@@ -365,22 +408,56 @@ test('scriptlet repairs malformed /embed/<id>&... URLs and rewrites cross-origin
   });
   assert.equal(calls[0].url, 'https://www.youtube-nocookie.com/youtubei/v1/navigation/resolve_url?prettyPrint=false');
 
-  // Verify CONTENT_CHECK_REQUIRED reactive retry
-  let attempt = 0;
+  // Verify renamed bundle does not strip EMC3DS UI, flags, scripts, links, or writeEmbed
+  const initialEmbedCss = makeLink({ name: 'embed-ui', href: '/s/other/styles.css' });
+  const renamed = createHarness({
+    href: 'https://www.youtube.com/embed/jNQXAC9IVRw',
+    pathname: '/embed/jNQXAC9IVRw',
+    initialLinks: [initialEmbedCss]
+  });
+  renamed.mockWindow.ytcfg = makeYtcfg();
+  renamed.mockWindow.ytcfg.set({
+    WEB_PLAYER_CONTEXT_CONFIGS: {
+      WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER: {
+        embedsEnableEmc3ds: true,
+        disableOrganicUi: true,
+        jsUrl: '/s/player/e03ac44d/player_embed_v2.vflset/en_US/base.js',
+        trustedJsUrl: {
+          privateDoNotAccessOrElseTrustedResourceUrlWrappedValue:
+            '/s/player/e03ac44d/player_embed_v2.vflset/en_US/base.js'
+        },
+        serializedExperimentFlags: 'keep=1&delhi_modern_web_player=true'
+      }
+    }
+  });
+  const rWpcc = renamed.mockWindow.ytcfg.get('WEB_PLAYER_CONTEXT_CONFIGS').WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
+  assert.equal(rWpcc.embedsEnableEmc3ds, true);
+  assert.equal(rWpcc.disableOrganicUi, true);
+  assert.equal(rWpcc.serializedExperimentFlags, 'keep=1&delhi_modern_web_player=true');
+  assert.equal(renamed.getAdopted().length, 0);
+  assert.equal(initialEmbedCss.disabled, false);
+  assert.equal(initialEmbedCss.isRemoved(), false);
+  assert.equal(renamed.MockNode.prototype.appendChild, renamed.origAppendChild);
+  const createFn = () => 'embed-v2';
+  renamed.mockWindow.yt = { player: { Application: { create: createFn, createAlternate: createFn } } };
+  renamed.mockWindow.writeEmbed = () => 'ok';
+  renamed.mockWindow.writeEmbed();
+  assert.equal(renamed.mockWindow.yt.player.Application.create, createFn);
+
+  // Verify CONTENT_CHECK_REQUIRED is left untouched (no retry, preview preserved)
   const rcCalls = [];
   const rcWindow = {
     fetch: async (input, init) => {
-      attempt++;
       rcCalls.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers).entries()) });
       return new Response(
-        JSON.stringify({ playabilityStatus: { status: attempt === 1 ? 'CONTENT_CHECK_REQUIRED' : 'OK' } }),
+        JSON.stringify({ playabilityStatus: { status: 'CONTENT_CHECK_REQUIRED', reason: 'Content warning' } }),
         { status: 200 }
       );
     }
   };
   const rcCtx = {
     window: rcWindow,
-    document: { adoptedStyleSheets: [], addEventListener() {} },
+    document: { adoptedStyleSheets: [], addEventListener() {}, querySelectorAll: () => [] },
     location: { href: 'https://www.youtube.com/embed/WARNVID1234', pathname: '/embed/WARNVID1234' },
     CSSStyleSheet: class {
       replaceSync() {}
@@ -404,12 +481,23 @@ test('scriptlet repairs malformed /embed/<id>&... URLs and rewrites cross-origin
   };
   vm.createContext(rcCtx);
   vm.runInContext(SCRIPTLET_BODY, rcCtx);
+  rcWindow.ytcfg = makeYtcfg();
+  rcWindow.ytcfg.set({
+    VIDEO_ID: 'WARNVID1234',
+    PLAYER_VARS: {
+      video_id: 'WARNVID1234',
+      embedded_player_response: JSON.stringify({
+        previewPlayabilityStatus: { status: 'CONTENT_CHECK_REQUIRED', reason: 'Content warning' }
+      })
+    }
+  });
+  const warnEpr = JSON.parse(rcWindow.ytcfg.get('PLAYER_VARS').embedded_player_response);
+  assert.deepEqual(warnEpr.previewPlayabilityStatus, { status: 'CONTENT_CHECK_REQUIRED', reason: 'Content warning' });
   const rcRes = await rcWindow.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
     method: 'POST',
     headers: { 'X-YouTube-Client-Name': '56', 'Content-Type': 'application/json' },
     body: JSON.stringify({ videoId: 'WARNVID1234', context: { client: { clientName: 'WEB_EMBEDDED_PLAYER' } } })
   });
-  assert.equal((await rcRes.json()).playabilityStatus.status, 'OK');
-  assert.equal(rcCalls.length, 2);
-  assert.equal(rcCalls[1].headers['x-youtube-client-name'], '1');
+  assert.equal((await rcRes.json()).playabilityStatus.status, 'CONTENT_CHECK_REQUIRED');
+  assert.equal(rcCalls.length, 1);
 });

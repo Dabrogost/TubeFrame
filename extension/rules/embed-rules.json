@@ -21,32 +21,6 @@
     "id": 2,
     "priority": 1,
     "action": {
-      "type": "block"
-    },
-    "condition": {
-      "regexFilter": "^https://www\\.youtube(?:-nocookie)?\\.com/s/_/ytembeds/_/js/.*/exm=",
-      "resourceTypes": [
-        "script"
-      ]
-    }
-  },
-  {
-    "id": 3,
-    "priority": 1,
-    "action": {
-      "type": "block"
-    },
-    "condition": {
-      "regexFilter": "^https://www\\.youtube(?:-nocookie)?\\.com/s/_/ytembeds/_/ss/",
-      "resourceTypes": [
-        "stylesheet"
-      ]
-    }
-  },
-  {
-    "id": 4,
-    "priority": 1,
-    "action": {
       "type": "modifyHeaders",
       "requestHeaders": [
         {

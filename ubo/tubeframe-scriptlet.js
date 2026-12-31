@@ -7,6 +7,8 @@ tubeframe.js text/javascript
   if (!location.pathname.startsWith('/embed/')) return;
   const HOOK_GUARD = Symbol('tubeframe_installed');
   const YTCFG_GUARD = Symbol('tubeframe_ytcfg_wrapped');
+  const WRITE_EMBED_GUARD = Symbol('tubeframe_write_embed_wrapped');
+  const NODE_HOOK_GUARD = Symbol('tubeframe_node_hooked');
   if (window[HOOK_GUARD]) return;
   window[HOOK_GUARD] = true;
   const malformedMatch = location.pathname.match(/^\/embed\/([A-Za-z0-9_-]{11})&(.*)$/);
@@ -21,7 +23,9 @@ tubeframe.js text/javascript
   }
   const EMBED_BUNDLE_RE = /\/player_embed_es6(?:_tcl)?\.vflset\//;
   const CLASSIC_BUNDLE_SEG = '/player_es6.vflset/';
-  const RECOVERABLE_STATUSES = new Set(['UNPLAYABLE', 'ERROR', 'CONTENT_CHECK_REQUIRED']);
+  const RECOVERABLE_STATUSES = new Set(['UNPLAYABLE', 'ERROR']);
+  const EMC3DS_SCRIPT_RE = /\/s\/_\/ytembeds\/_\/js\/.*\/exm=/;
+  const EMC3DS_CSS_RE = /\/s\/_\/ytembeds\/_\/ss\//;
   const MINIMAL_FLAG_OVERRIDES = Object.freeze({
     delhi_modern_web_player: 'false',
     delhi_modern_web_player_icons: 'false'
@@ -29,6 +33,8 @@ tubeframe.js text/javascript
   const restrictedVideoIds = new Set();
   const rawPathId = location.pathname.match(/^\/embed\/([^/?#]+)/)?.[1] || '';
   const currentVideoId = rawPathId === 'videoseries' ? '' : rawPathId;
+  let bundleSwapped = false;
+  let classicUiSuppressed = false;
   // Defense-in-depth hide for the EMC3DS overlay container (Trusted Types safe).
   function injectOverlayHideStyle() {
     try {
@@ -42,14 +48,128 @@ tubeframe.js text/javascript
       return false;
     }
   }
-  if (!injectOverlayHideStyle() && typeof document.addEventListener === 'function') {
-    document.addEventListener(
-      'DOMContentLoaded',
-      () => {
-        injectOverlayHideStyle();
-      },
-      { once: true }
-    );
+  function isBlockedEmc3dsScript(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+    if (tag !== 'SCRIPT') return false;
+    const src = (typeof node.getAttribute === 'function' ? node.getAttribute('src') : null) || node.src || '';
+    return typeof src === 'string' && EMC3DS_SCRIPT_RE.test(src);
+  }
+  function disableEmc3dsLink(node) {
+    if (!node || node.nodeType !== 1) return;
+    const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+    if (tag === 'LINK') {
+      const name = typeof node.getAttribute === 'function' ? node.getAttribute('name') : null;
+      const href = (typeof node.getAttribute === 'function' ? node.getAttribute('href') : null) || node.href || '';
+      if (name === 'embed-ui' || (typeof href === 'string' && EMC3DS_CSS_RE.test(href))) {
+        node.disabled = true;
+        if (typeof node.remove === 'function') {
+          node.remove();
+        }
+      }
+      return;
+    }
+    if (typeof node.querySelectorAll === 'function') {
+      for (const link of node.querySelectorAll('link')) {
+        disableEmc3dsLink(link);
+      }
+    }
+  }
+  // Only suppress the new EMC3DS UI after jsUrl/trustedJsUrl has actually swapped.
+  function enableClassicUiSuppression() {
+    if (classicUiSuppressed) return;
+    classicUiSuppressed = true;
+    if (!injectOverlayHideStyle() && typeof document.addEventListener === 'function') {
+      document.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          injectOverlayHideStyle();
+        },
+        { once: true }
+      );
+    }
+    if (typeof Node === 'function' && Node.prototype && !Node.prototype[NODE_HOOK_GUARD]) {
+      Node.prototype[NODE_HOOK_GUARD] = true;
+      const origAppendChild = Node.prototype.appendChild;
+      const origInsertBefore = Node.prototype.insertBefore;
+      if (typeof origAppendChild === 'function') {
+        Node.prototype.appendChild = function appendChild(node) {
+          if (isBlockedEmc3dsScript(node)) return node;
+          return origAppendChild.call(this, node);
+        };
+      }
+      if (typeof origInsertBefore === 'function') {
+        Node.prototype.insertBefore = function insertBefore(node, ref) {
+          if (isBlockedEmc3dsScript(node)) return node;
+          return origInsertBefore.call(this, node, ref);
+        };
+      }
+    }
+    if (typeof document.querySelectorAll === 'function') {
+      for (const link of document.querySelectorAll('link')) {
+        disableEmc3dsLink(link);
+      }
+    }
+    if (typeof MutationObserver === 'function') {
+      const target = document.documentElement || document;
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          for (const added of mutation.addedNodes) {
+            disableEmc3dsLink(added);
+          }
+        }
+      });
+      observer.observe(target, { childList: true, subtree: true });
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener(
+          'load',
+          () => {
+            observer.disconnect();
+          },
+          { once: true }
+        );
+      }
+    }
+  }
+  let playerSwapped = false;
+  function wrapWriteEmbed(fn) {
+    if (typeof fn !== 'function' || fn[WRITE_EMBED_GUARD]) return fn;
+    const wrapped = function (...args) {
+      if (bundleSwapped && !playerSwapped) {
+        playerSwapped = true;
+        try {
+          const app = window.yt?.player?.Application;
+          if (app && typeof app === 'object') {
+            delete app.create;
+            delete app.createAlternate;
+          }
+        } catch {
+          // Proceed even if Application is sealed or inaccessible.
+        }
+      }
+      return fn.apply(this, args);
+    };
+    wrapped[WRITE_EMBED_GUARD] = true;
+    return wrapped;
+  }
+  let writeEmbedRef = typeof window.writeEmbed === 'function' ? wrapWriteEmbed(window.writeEmbed) : undefined;
+  if (writeEmbedRef) {
+    window.writeEmbed = writeEmbedRef;
+  } else {
+    try {
+      Object.defineProperty(window, 'writeEmbed', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return writeEmbedRef;
+        },
+        set(val) {
+          writeEmbedRef = wrapWriteEmbed(val);
+        }
+      });
+    } catch {
+      // Property may already be non-configurable in unusual environments.
+    }
   }
   function patchSerializedFlags(serialized) {
     const flags = new Map();
@@ -74,18 +194,27 @@ tubeframe.js text/javascript
   function patchWebPlayerContextConfigs(configs) {
     const wpcc = configs?.WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
     if (!wpcc || typeof wpcc !== 'object') return;
+    let changed = false;
+    if (typeof wpcc.jsUrl === 'string') {
+      const nextJsUrl = wpcc.jsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
+      if (nextJsUrl !== wpcc.jsUrl) {
+        wpcc.jsUrl = nextJsUrl;
+        changed = true;
+      }
+    }
+    const trustedJsUrl = wpcc.trustedJsUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue;
+    if (typeof trustedJsUrl === 'string') {
+      const nextTrustedJsUrl = trustedJsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
+      if (nextTrustedJsUrl !== trustedJsUrl) {
+        wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue = nextTrustedJsUrl;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    bundleSwapped = true;
+    enableClassicUiSuppression();
     wpcc.embedsEnableEmc3ds = false;
     wpcc.disableOrganicUi = false;
-    if (typeof wpcc.jsUrl === 'string') {
-      wpcc.jsUrl = wpcc.jsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
-    }
-    if (typeof wpcc.trustedJsUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue === 'string') {
-      wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue =
-        wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue.replace(
-          EMBED_BUNDLE_RE,
-          CLASSIC_BUNDLE_SEG
-        );
-    }
     if (typeof wpcc.serializedExperimentFlags === 'string') {
       wpcc.serializedExperimentFlags = patchSerializedFlags(wpcc.serializedExperimentFlags);
     }
@@ -282,9 +411,7 @@ tubeframe.js text/javascript
     const url = isReq ? origInput.url : String(origInput);
     const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(payload.videoId)}`;
     const watchPayload = {
-      ...payload,
-      contentCheckOk: true,
-      racyCheckOk: true
+      ...payload
     };
     if (watchPayload.params === '8AUB' || watchPayload.params === 'eAFgAQ') {
       delete watchPayload.params;

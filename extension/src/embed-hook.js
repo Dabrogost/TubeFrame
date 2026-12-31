@@ -7,6 +7,7 @@
   const HOOK_GUARD = Symbol('tubeframe_installed');
   const YTCFG_GUARD = Symbol('tubeframe_ytcfg_wrapped');
   const WRITE_EMBED_GUARD = Symbol('tubeframe_write_embed_wrapped');
+  const NODE_HOOK_GUARD = Symbol('tubeframe_node_hooked');
 
   if (window[HOOK_GUARD]) return;
   window[HOOK_GUARD] = true;
@@ -26,7 +27,9 @@
   const CLASSIC_BUNDLE_SEG = '/player_es6.vflset/';
   const CLASSIC_BASE_RE = /\/player_es6\.vflset\/.*\/base\.js(?:[?#]|$)/;
   const BASE_SCRIPT_RE = /\/base\.js(?:[?#]|$)/;
-  const RECOVERABLE_STATUSES = new Set(['UNPLAYABLE', 'ERROR', 'CONTENT_CHECK_REQUIRED']);
+  const RECOVERABLE_STATUSES = new Set(['UNPLAYABLE', 'ERROR']);
+  const EMC3DS_SCRIPT_RE = /\/s\/_\/ytembeds\/_\/js\/.*\/exm=/;
+  const EMC3DS_CSS_RE = /\/s\/_\/ytembeds\/_\/ss\//;
   const MINIMAL_FLAG_OVERRIDES = Object.freeze({
     delhi_modern_web_player: 'false',
     delhi_modern_web_player_icons: 'false'
@@ -35,6 +38,8 @@
   const restrictedVideoIds = new Set();
   const rawPathId = location.pathname.match(/^\/embed\/([^/?#]+)/)?.[1] || '';
   const currentVideoId = rawPathId === 'videoseries' ? '' : rawPathId;
+  let bundleSwapped = false;
+  let classicUiSuppressed = false;
 
   // Defense-in-depth hide for the EMC3DS overlay container (Trusted Types safe).
   function injectOverlayHideStyle() {
@@ -50,14 +55,96 @@
     }
   }
 
-  if (!injectOverlayHideStyle() && typeof document.addEventListener === 'function') {
-    document.addEventListener(
-      'DOMContentLoaded',
-      () => {
-        injectOverlayHideStyle();
-      },
-      { once: true }
-    );
+  function isBlockedEmc3dsScript(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+    if (tag !== 'SCRIPT') return false;
+    const src = (typeof node.getAttribute === 'function' ? node.getAttribute('src') : null) || node.src || '';
+    return typeof src === 'string' && EMC3DS_SCRIPT_RE.test(src);
+  }
+
+  function disableEmc3dsLink(node) {
+    if (!node || node.nodeType !== 1) return;
+    const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+    if (tag === 'LINK') {
+      const name = typeof node.getAttribute === 'function' ? node.getAttribute('name') : null;
+      const href = (typeof node.getAttribute === 'function' ? node.getAttribute('href') : null) || node.href || '';
+      if (name === 'embed-ui' || (typeof href === 'string' && EMC3DS_CSS_RE.test(href))) {
+        node.disabled = true;
+        if (typeof node.remove === 'function') {
+          node.remove();
+        }
+      }
+      return;
+    }
+    if (typeof node.querySelectorAll === 'function') {
+      for (const link of node.querySelectorAll('link')) {
+        disableEmc3dsLink(link);
+      }
+    }
+  }
+
+  // Only suppress the new EMC3DS UI after jsUrl/trustedJsUrl has actually swapped.
+  function enableClassicUiSuppression() {
+    if (classicUiSuppressed) return;
+    classicUiSuppressed = true;
+
+    if (!injectOverlayHideStyle() && typeof document.addEventListener === 'function') {
+      document.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          injectOverlayHideStyle();
+        },
+        { once: true }
+      );
+    }
+
+    if (typeof Node === 'function' && Node.prototype && !Node.prototype[NODE_HOOK_GUARD]) {
+      Node.prototype[NODE_HOOK_GUARD] = true;
+      const origAppendChild = Node.prototype.appendChild;
+      const origInsertBefore = Node.prototype.insertBefore;
+
+      if (typeof origAppendChild === 'function') {
+        Node.prototype.appendChild = function appendChild(node) {
+          if (isBlockedEmc3dsScript(node)) return node;
+          return origAppendChild.call(this, node);
+        };
+      }
+
+      if (typeof origInsertBefore === 'function') {
+        Node.prototype.insertBefore = function insertBefore(node, ref) {
+          if (isBlockedEmc3dsScript(node)) return node;
+          return origInsertBefore.call(this, node, ref);
+        };
+      }
+    }
+
+    if (typeof document.querySelectorAll === 'function') {
+      for (const link of document.querySelectorAll('link')) {
+        disableEmc3dsLink(link);
+      }
+    }
+
+    if (typeof MutationObserver === 'function') {
+      const target = document.documentElement || document;
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          for (const added of mutation.addedNodes) {
+            disableEmc3dsLink(added);
+          }
+        }
+      });
+      observer.observe(target, { childList: true, subtree: true });
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener(
+          'load',
+          () => {
+            observer.disconnect();
+          },
+          { once: true }
+        );
+      }
+    }
   }
 
   // Fallback for soft reloads where YouTube's Service Worker or HTTP cache bypasses DNR Rule 1.
@@ -82,7 +169,7 @@
   function wrapWriteEmbed(fn) {
     if (typeof fn !== 'function' || fn[WRITE_EMBED_GUARD]) return fn;
     const wrapped = function (...args) {
-      if (!playerSwapped) {
+      if (bundleSwapped && !playerSwapped) {
         playerSwapped = true;
         if (shouldForceClassicPlayerReload()) {
           try {
@@ -147,19 +234,29 @@
     const wpcc = configs?.WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER;
     if (!wpcc || typeof wpcc !== 'object') return;
 
+    let changed = false;
+    if (typeof wpcc.jsUrl === 'string') {
+      const nextJsUrl = wpcc.jsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
+      if (nextJsUrl !== wpcc.jsUrl) {
+        wpcc.jsUrl = nextJsUrl;
+        changed = true;
+      }
+    }
+    const trustedJsUrl = wpcc.trustedJsUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue;
+    if (typeof trustedJsUrl === 'string') {
+      const nextTrustedJsUrl = trustedJsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
+      if (nextTrustedJsUrl !== trustedJsUrl) {
+        wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue = nextTrustedJsUrl;
+        changed = true;
+      }
+    }
+
+    if (!changed) return;
+
+    bundleSwapped = true;
+    enableClassicUiSuppression();
     wpcc.embedsEnableEmc3ds = false;
     wpcc.disableOrganicUi = false;
-
-    if (typeof wpcc.jsUrl === 'string') {
-      wpcc.jsUrl = wpcc.jsUrl.replace(EMBED_BUNDLE_RE, CLASSIC_BUNDLE_SEG);
-    }
-    if (typeof wpcc.trustedJsUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue === 'string') {
-      wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue =
-        wpcc.trustedJsUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue.replace(
-          EMBED_BUNDLE_RE,
-          CLASSIC_BUNDLE_SEG
-        );
-    }
     if (typeof wpcc.serializedExperimentFlags === 'string') {
       wpcc.serializedExperimentFlags = patchSerializedFlags(wpcc.serializedExperimentFlags);
     }
@@ -381,9 +478,7 @@
     const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(payload.videoId)}`;
 
     const watchPayload = {
-      ...payload,
-      contentCheckOk: true,
-      racyCheckOk: true
+      ...payload
     };
     if (watchPayload.params === '8AUB' || watchPayload.params === 'eAFgAQ') {
       delete watchPayload.params;

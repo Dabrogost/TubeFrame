@@ -30,11 +30,6 @@ Scoped strictly to `www.youtube.com` and `www.youtube-nocookie.com` with no back
    ```text
    ||youtube.com/s/player/*/player_embed_es6*.vflset/*/base.js$script,redirect=noopjs
    ||youtube-nocookie.com/s/player/*/player_embed_es6*.vflset/*/base.js$script,redirect=noopjs
-   ||youtube.com/s/_/ytembeds/_/js/*/exm=$script
-   ||youtube-nocookie.com/s/_/ytembeds/_/js/*/exm=$script
-   ||youtube.com/s/_/ytembeds/_/ss/$stylesheet
-   ||youtube-nocookie.com/s/_/ytembeds/_/ss/$stylesheet
-   youtube.com,youtube-nocookie.com###player-controls.ytPlayerControlsContainerHost
    youtube.com,youtube-nocookie.com##+js(tubeframe)
    ```
 
